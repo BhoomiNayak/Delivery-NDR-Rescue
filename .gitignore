@@ -1,0 +1,65 @@
+# Raw data and secrets
+raw/
+*.zip
+tms.txt
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Secrets and credentials
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+sandbox-*.json
+**/sandbox-*.json
+
+# Database
+*.db
+*.sqlite
+*.dump
+database_dumps/
+
+# Logs
+*.log
+logs/
+local_logs/
+
+# Reports (unredacted)
+reports/unredacted/
+*.unredacted.*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.eggs/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+frontend/build/
+.vite/
+
+# IDE
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,439 @@
+"""
+Conversation orchestrator.
+Serializes turns, enforces STOP, routes intents, produces replies.
+All decision logic stays in code. The model only classifies intent.
+"""
+from __future__ import annotations
+import logging
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models import (
+    Conversation, Message, ProposedAction, TmsAction,
+    NDREvent, Shipment, ScheduledJob, OptOut,
+)
+from ..safety.redaction import redact_text, RedactionMap, resolve_placeholder
+from ..safety.suppression import is_suppressed, suppress_customer
+from ..config import get_settings
+from .schemas import ModelOutput
+from .llm import classify_intent
+from .date_utils import resolve_offset, is_valid_date, format_date, weekday_name, now_ist
+from . import templates as T
+from ..integrations.tms import check_serviceability
+
+logger = logging.getLogger(__name__)
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _get_lang(conv: Conversation) -> str:
+    return conv.language or "en"
+
+
+async def _next_seq(db: AsyncSession, conversation_id: str) -> int:
+    from sqlalchemy import func
+    r = await db.execute(
+        select(func.coalesce(func.max(Message.seq), 0)).where(
+            Message.conversation_id == conversation_id
+        )
+    )
+    return (r.scalar_one() or 0) + 1
+
+
+async def _add_message(
+    db: AsyncSession,
+    conversation: Conversation,
+    sender: str,
+    text: str,
+) -> Message:
+    seq = await _next_seq(db, conversation.id)
+    msg = Message(
+        conversation_id=conversation.id,
+        tenant_id=conversation.tenant_id,
+        seq=seq,
+        sender=sender,
+        text_enc=text,
+        language=conversation.language,
+    )
+    db.add(msg)
+    return msg
+
+
+# ── State transition checks ───────────────────────────────────────────────────
+
+TERMINAL_STATES = {"opted_out", "closed", "handed_off"}
+
+def _is_terminal(conv: Conversation) -> bool:
+    return conv.state in TERMINAL_STATES
+
+
+# ── Main entry point ──────────────────────────────────────────────────────────
+
+async def process_turn(
+    db: AsyncSession,
+    conversation: Conversation,
+    customer_text: str,
+    tms_api_key: str,
+) -> list[str]:
+    """
+    Process one customer turn. Returns list of reply texts (new messages only).
+    Must be called under a serialization lock per conversation.
+    """
+    settings = get_settings()
+    lang = _get_lang(conversation)
+
+    # 1. Terminal state check
+    if _is_terminal(conversation):
+        return []
+
+    # 2. Load NDR and shipment for context
+    ndr = await db.get(NDREvent, conversation.ndr_event_id)
+    shipment = await db.get(Shipment, ndr.shipment_id) if ndr else None
+
+    # 3. STOP check (before anything else)
+    if _is_stop(customer_text):
+        return await _handle_stop(db, conversation, shipment, lang, tms_api_key)
+
+    # 4. Human-owned: store message, do not reply
+    if conversation.owner == "human":
+        await _add_message(db, conversation, "customer", customer_text)
+        await db.commit()
+        return []
+
+    # 5. Redact and classify
+    rmap = RedactionMap()
+    redacted, rmap = redact_text(customer_text, rmap)
+    model_output = await classify_intent(redacted)
+
+    # Update language if model detected a different one
+    if model_output and model_output.language and model_output.language != conversation.language:
+        conversation.language = model_output.language
+        lang = model_output.language
+
+    # 6. Store customer message
+    await _add_message(db, conversation, "customer", customer_text)
+
+    # 7. Route
+    replies = await _route(db, conversation, ndr, shipment, model_output, rmap, lang, tms_api_key)
+
+    # 8. Persist replies
+    for text in replies:
+        await _add_message(db, conversation, "bot", text)
+
+    conversation.updated_at = datetime.utcnow()
+    await db.commit()
+    return replies
+
+
+def _is_stop(text: str) -> bool:
+    t = text.strip().upper()
+    keywords = ["STOP", "OPT OUT", "OPT-OUT", "UNSUBSCRIBE", "STOPKARO", "ROKO"]
+    return any(k in t for k in keywords)
+
+
+async def _handle_stop(
+    db: AsyncSession,
+    conversation: Conversation,
+    shipment: Shipment | None,
+    lang: str,
+    tms_api_key: str,
+) -> list[str]:
+    """Persist suppression, cancel pending jobs, return exactly one ack (or empty on repeat)."""
+    if conversation.state == "opted_out":
+        # Already stopped; return nothing
+        return []
+
+    phone_raw = None
+    if shipment:
+        phone_raw = shipment.customer_phone_enc  # stored as plaintext in dev
+
+    if phone_raw:
+        await suppress_customer(db, conversation.tenant_id, phone_raw, awb=shipment.awb if shipment else None)
+
+    # Cancel pending jobs
+    from sqlalchemy import update as sa_update
+    await db.execute(
+        sa_update(ScheduledJob)
+        .where(
+            ScheduledJob.tenant_id == conversation.tenant_id,
+            ScheduledJob.episode_id == conversation.id,
+            ScheduledJob.status == "pending",
+        )
+        .values(status="cancelled")
+    )
+
+    # Queue TMS opt-out sync
+    if shipment:
+        job = ScheduledJob(
+            tenant_id=conversation.tenant_id,
+            purpose="opt_out_sync",
+            episode_id=conversation.id,
+            due_at=datetime.utcnow(),
+            payload_json={"awb": shipment.awb, "conversation_id": conversation.id},
+        )
+        db.add(job)
+
+    conversation.state = "opted_out"
+    await _add_message(db, conversation, "customer", "STOP")
+    ack = T.get(T.STOP_ACK, lang)
+    await _add_message(db, conversation, "bot", ack)
+    await db.commit()
+    return [ack]
+
+
+async def _route(
+    db: AsyncSession,
+    conversation: Conversation,
+    ndr: NDREvent | None,
+    shipment: Shipment | None,
+    model_output: ModelOutput | None,
+    rmap: RedactionMap,
+    lang: str,
+    tms_api_key: str,
+) -> list[str]:
+    """Route model output to the right handler."""
+    if model_output is None:
+        # Provider failure → escalate
+        conversation.state = "human_owned"
+        conversation.owner = "human"
+        return [T.get(T.HANDOFF, lang)]
+
+    intent = model_output.intent
+
+    # Deterministic overrides first
+    if intent == "stop":
+        return await _handle_stop(db, conversation, shipment, lang, tms_api_key)
+
+    if intent == "abuse":
+        conversation.state = "closed"
+        return [T.get(T.ABUSE_CLOSE, lang)]
+
+    if intent == "refund_demand":
+        return [T.get(T.NO_PROMISE, lang)]
+
+    if intent in ("off_topic",):
+        return [T.get(T.REDIRECT, lang)]
+
+    if intent == "negation":
+        # Cancel any pending proposal
+        await _cancel_pending_proposal(db, conversation)
+        conversation.state = "collecting"
+        return [T.get(T.REDIRECT, lang)]
+
+    if intent == "confirm":
+        return await _handle_confirm(db, conversation, ndr, shipment, lang, rmap, tms_api_key, model_output)
+
+    if intent == "reschedule":
+        return await _handle_reschedule(db, conversation, ndr, shipment, lang, model_output)
+
+    if intent == "address":
+        return await _handle_address(db, conversation, ndr, shipment, lang, model_output, rmap, tms_api_key)
+
+    if intent == "prepaid":
+        return await _handle_prepaid(db, conversation, ndr, shipment, lang)
+
+    if intent == "rto":
+        return await _handle_rto(db, conversation, ndr, shipment, lang)
+
+    # clarify / unknown
+    return [T.get(T.REDIRECT, lang)]
+
+
+# ── Intent handlers ───────────────────────────────────────────────────────────
+
+async def _handle_reschedule(
+    db: AsyncSession, conversation: Conversation,
+    ndr: NDREvent | None, shipment: Shipment | None,
+    lang: str, model_output: ModelOutput,
+) -> list[str]:
+    day_offset = model_output.day_offset
+    slot = model_output.slot
+
+    if day_offset is None or slot is None:
+        return [T.get(T.CLARIFY_DATE, lang)]
+
+    target_date = resolve_offset(day_offset)
+    if target_date is None or not is_valid_date(target_date):
+        return [T.get(T.CLARIFY_DATE, lang)]
+
+    # Invalidate any prior proposal
+    await _cancel_pending_proposal(db, conversation)
+    conversation.proposal_revision += 1
+
+    proposal = ProposedAction(
+        conversation_id=conversation.id,
+        tenant_id=conversation.tenant_id,
+        awb=conversation.awb,
+        revision=conversation.proposal_revision,
+        action_type="reattempt",
+        payload_json={"date": target_date.isoformat(), "slot": slot},
+    )
+    db.add(proposal)
+    conversation.state = "awaiting_confirmation"
+    await db.flush()
+
+    text = T.get(
+        T.CONFIRM_REATTEMPT, lang,
+        date=format_date(target_date),
+        weekday=weekday_name(target_date),
+        slot=slot,
+    )
+    return [text]
+
+
+async def _handle_address(
+    db: AsyncSession, conversation: Conversation,
+    ndr: NDREvent | None, shipment: Shipment | None,
+    lang: str, model_output: ModelOutput, rmap: RedactionMap,
+    tms_api_key: str,
+) -> list[str]:
+    # Resolve placeholders
+    line1 = resolve_placeholder(model_output.line1_ph or "", rmap) or model_output.line1_ph or ""
+    landmark = resolve_placeholder(model_output.landmark_ph or "", rmap) or model_output.landmark_ph or ""
+    city_raw = model_output.city_ph or (shipment.address_json.get("city") if shipment and shipment.address_json else "")
+    pincode_ph = model_output.pincode_ph
+    pincode = resolve_placeholder(pincode_ph or "", rmap) if pincode_ph else None
+
+    if not pincode or len(pincode) != 6 or not pincode.isdigit():
+        return [T.get(T.CLARIFY_DATE, lang).replace("date", "address")]  # reuse clarify
+
+    # Serviceability check
+    svc = await check_serviceability(db, tms_api_key, pincode)
+    if svc is None:
+        # Outage — keep pending
+        return [T.get(T.PENDING, lang)]
+    if not svc.serviceable:
+        return [T.get(T.UNSERVICEABLE_PIN, lang, pincode=pincode)]
+
+    await _cancel_pending_proposal(db, conversation)
+    conversation.proposal_revision += 1
+
+    proposal = ProposedAction(
+        conversation_id=conversation.id,
+        tenant_id=conversation.tenant_id,
+        awb=conversation.awb,
+        revision=conversation.proposal_revision,
+        action_type="address",
+        payload_json={"line1": line1, "landmark": landmark, "city": city_raw, "pincode": pincode},
+    )
+    db.add(proposal)
+    conversation.state = "awaiting_confirmation"
+    await db.flush()
+
+    text = T.get(
+        T.CONFIRM_ADDRESS, lang,
+        line1=line1, landmark=landmark, city=city_raw, pincode=pincode,
+    )
+    return [text]
+
+
+async def _handle_prepaid(
+    db: AsyncSession, conversation: Conversation,
+    ndr: NDREvent | None, shipment: Shipment | None,
+    lang: str,
+) -> list[str]:
+    await _cancel_pending_proposal(db, conversation)
+    conversation.proposal_revision += 1
+    proposal = ProposedAction(
+        conversation_id=conversation.id,
+        tenant_id=conversation.tenant_id,
+        awb=conversation.awb,
+        revision=conversation.proposal_revision,
+        action_type="prepaid",
+        payload_json={"mode": "prepaid"},
+    )
+    db.add(proposal)
+    conversation.state = "awaiting_confirmation"
+    await db.flush()
+    return [T.get(T.CONFIRM_PREPAID, lang)]
+
+
+async def _handle_rto(
+    db: AsyncSession, conversation: Conversation,
+    ndr: NDREvent | None, shipment: Shipment | None,
+    lang: str,
+) -> list[str]:
+    brand = (shipment.brand or "") if shipment else ""
+    await _cancel_pending_proposal(db, conversation)
+    conversation.proposal_revision += 1
+    proposal = ProposedAction(
+        conversation_id=conversation.id,
+        tenant_id=conversation.tenant_id,
+        awb=conversation.awb,
+        revision=conversation.proposal_revision,
+        action_type="rto",
+        payload_json={"reason": "customer_requested"},
+    )
+    db.add(proposal)
+    conversation.state = "awaiting_confirmation"
+    await db.flush()
+    return [T.get(T.CONFIRM_RTO, lang, brand=brand)]
+
+
+async def _handle_confirm(
+    db: AsyncSession, conversation: Conversation,
+    ndr: NDREvent | None, shipment: Shipment | None,
+    lang: str, rmap: RedactionMap, tms_api_key: str,
+    model_output: ModelOutput,
+) -> list[str]:
+    if conversation.state != "awaiting_confirmation":
+        return [T.get(T.REDIRECT, lang)]
+
+    # Load current pending proposal
+    result = await db.execute(
+        select(ProposedAction).where(
+            ProposedAction.conversation_id == conversation.id,
+            ProposedAction.revision == conversation.proposal_revision,
+            ProposedAction.status == "pending",
+        )
+    )
+    proposal = result.scalar_one_or_none()
+    if not proposal:
+        return [T.get(T.REDIRECT, lang)]
+
+    # Revalidate eligibility
+    if proposal.action_type == "reattempt":
+        from datetime import date as DateType
+        d = DateType.fromisoformat(proposal.payload_json["date"])
+        if not is_valid_date(d):
+            await _cancel_pending_proposal(db, conversation)
+            return [T.get(T.CLARIFY_DATE, lang)]
+
+    # Confirm and dispatch via worker job
+    proposal.status = "confirmed"
+    proposal.confirmed_at = datetime.utcnow()
+    conversation.state = "applying"
+
+    # Queue TMS write job
+    job = ScheduledJob(
+        tenant_id=conversation.tenant_id,
+        purpose="tms_write",
+        episode_id=proposal.id,
+        due_at=datetime.utcnow(),
+        payload_json={
+            "proposed_action_id": proposal.id,
+            "conversation_id": conversation.id,
+            "action_type": proposal.action_type,
+            "awb": proposal.awb,
+            "payload": proposal.payload_json,
+            "idempotency_key": proposal.idempotency_key,
+        },
+    )
+    db.add(job)
+    await db.flush()
+    return [T.get(T.PENDING, lang)]
+
+
+async def _cancel_pending_proposal(db: AsyncSession, conversation: Conversation) -> None:
+    from sqlalchemy import update as sa_update
+    await db.execute(
+        sa_update(ProposedAction)
+        .where(
+            ProposedAction.conversation_id == conversation.id,
+            ProposedAction.status == "pending",
+        )
+        .values(status="cancelled")
+    )
