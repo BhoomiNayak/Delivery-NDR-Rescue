@@ -1,6 +1,42 @@
-import { useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useEffect, useState, useRef, useCallback } from 'react'
+import { useParams, Link } from 'react-router-dom'
+import { ArrowLeft, User, Bot, ExternalLink } from 'lucide-react'
 import { opsApi, ConvDetail, Message } from '../services/api'
+import StatusBadge from '../components/StatusBadge'
+import Spinner from '../components/Spinner'
+
+function MsgBubble({ msg }: { msg: Message }) {
+  const isCustomer = msg.sender === 'customer'
+  const isHuman = msg.sender === 'human_agent'
+  const isSystem = msg.sender === 'system'
+
+  if (isSystem) {
+    return (
+      <div className="flex justify-center my-1">
+        <span className="text-xs text-gray-400 italic bg-gray-50 px-3 py-1 rounded-full">
+          {msg.text}
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <div className={`flex ${isCustomer ? 'justify-start' : 'justify-end'}`}>
+      <div className={`max-w-sm lg:max-w-lg xl:max-w-xl px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
+        isCustomer
+          ? 'bg-white border border-gray-200 text-gray-800 rounded-tl-sm'
+          : isHuman
+          ? 'bg-indigo-500 text-white rounded-tr-sm'
+          : 'bg-red-500 text-white rounded-tr-sm'
+      }`}>
+        <p className="whitespace-pre-wrap">{msg.text}</p>
+        <p className={`text-xs mt-1 ${isCustomer ? 'text-gray-400' : 'text-white/60'}`}>
+          {msg.sender} · {new Date(msg.created_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}
+        </p>
+      </div>
+    </div>
+  )
+}
 
 export default function ConversationDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -9,24 +45,38 @@ export default function ConversationDetailPage() {
   const [replyText, setReplyText] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const bottomRef = useRef<HTMLDivElement>(null)
 
-  function reload() {
+  const load = useCallback(() => {
     if (!id) return
-    opsApi.getConversation(id).then(setConv).catch(e => setError(e.message)).finally(() => setLoading(false))
-  }
+    opsApi.getConversation(id)
+      .then(c => { setConv(c); setLoading(false) })
+      .catch(e => { setError(e.message); setLoading(false) })
+  }, [id])
 
-  useEffect(() => { reload() }, [id])
+  useEffect(() => { load() }, [load])
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [conv?.messages?.length])
+
+  // Poll for updates every 5 seconds when human-owned
+  useEffect(() => {
+    if (!conv || conv.owner !== 'human') return
+    const t = setInterval(load, 5000)
+    return () => clearInterval(t)
+  }, [conv?.owner, load])
 
   async function handleTakeover() {
     if (!id) return
-    await opsApi.takeover(id)
-    reload()
+    await opsApi.takeover(id).catch(e => setError(e.message))
+    load()
   }
 
   async function handleRelease() {
     if (!id) return
-    await opsApi.release(id)
-    reload()
+    await opsApi.release(id).catch(e => setError(e.message))
+    load()
   }
 
   async function handleSend() {
@@ -35,7 +85,7 @@ export default function ConversationDetailPage() {
     try {
       await opsApi.sendMessage(id, replyText.trim())
       setReplyText('')
-      reload()
+      load()
     } catch (e: any) {
       setError(e.message)
     } finally {
@@ -43,97 +93,176 @@ export default function ConversationDetailPage() {
     }
   }
 
-  if (loading) return <div className="p-6 text-gray-400">Loading…</div>
+  if (loading) return <div className="flex justify-center items-center h-64"><Spinner size={8} /></div>
   if (!conv) return <div className="p-6 text-red-500">{error || 'Not found'}</div>
 
   const isHuman = conv.owner === 'human'
+  const isTerminal = ['opted_out', 'closed'].includes(conv.state)
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-screen">
       {/* Chat panel */}
-      <div className="flex-1 flex flex-col p-4">
-        <div className="flex items-center gap-3 mb-4">
-          <h2 className="font-mono text-sm text-gray-700 font-semibold">{conv.awb}</h2>
-          <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">{conv.state}</span>
-          <span className="text-xs text-gray-400">{conv.language}</span>
-          <div className="ml-auto flex gap-2">
-            {!isHuman && (
-              <button onClick={handleTakeover} className="text-xs bg-indigo-100 text-indigo-700 px-3 py-1 rounded hover:bg-indigo-200">
-                Take over
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top bar */}
+        <div className="flex items-center gap-3 px-5 py-3 border-b border-gray-200 bg-white shrink-0">
+          <Link to="/conversations" className="text-gray-400 hover:text-gray-600">
+            <ArrowLeft size={16} />
+          </Link>
+          <div className="font-mono text-sm font-medium text-gray-800">{conv.awb}</div>
+          <StatusBadge label={conv.state} />
+          <span className="text-xs text-gray-400 uppercase">{conv.language}</span>
+
+          <div className="ml-auto flex items-center gap-2">
+            {/* Customer link */}
+            <a
+              href={conv.customer_link}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1 text-xs text-gray-400 hover:text-red-500"
+            >
+              <ExternalLink size={12} /> Customer view
+            </a>
+
+            {!isTerminal && !isHuman && (
+              <button
+                onClick={handleTakeover}
+                className="flex items-center gap-1.5 text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1.5 rounded-lg"
+              >
+                <User size={12} /> Take over
               </button>
             )}
             {isHuman && (
-              <button onClick={handleRelease} className="text-xs bg-gray-100 text-gray-700 px-3 py-1 rounded hover:bg-gray-200">
-                Release to bot
+              <button
+                onClick={handleRelease}
+                className="flex items-center gap-1.5 text-xs bg-gray-100 text-gray-700 hover:bg-gray-200 px-3 py-1.5 rounded-lg"
+              >
+                <Bot size={12} /> Release to bot
               </button>
             )}
+            <button onClick={load} className="text-xs text-gray-400 hover:text-gray-600 px-2 py-1.5">↻</button>
           </div>
         </div>
 
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto space-y-2 mb-4">
-          {conv.messages.map(m => (
-            <div key={m.id} className={`flex ${m.sender === 'customer' ? 'justify-start' : 'justify-end'}`}>
-              <div className={`max-w-xs lg:max-w-md px-3 py-2 rounded-lg text-sm ${
-                m.sender === 'customer'
-                  ? 'bg-white border border-gray-200 text-gray-800'
-                  : m.sender === 'human_agent'
-                  ? 'bg-indigo-500 text-white'
-                  : 'bg-red-500 text-white'
-              }`}>
-                <p>{m.text}</p>
-                <p className="text-xs opacity-60 mt-0.5">{m.sender} · {new Date(m.created_at).toLocaleTimeString()}</p>
-              </div>
-            </div>
-          ))}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 bg-gray-50">
+          {conv.messages.length === 0 ? (
+            <p className="text-center text-gray-400 text-sm py-8">No messages yet</p>
+          ) : (
+            conv.messages.map(m => <MsgBubble key={m.id} msg={m} />)
+          )}
+          <div ref={bottomRef} />
         </div>
 
-        {/* Reply box — only when human-owned */}
-        {isHuman && (
-          <div className="flex gap-2">
-            <input
-              value={replyText} onChange={e => setReplyText(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
-              placeholder="Type a message…"
-              className="flex-1 border border-gray-300 rounded px-3 py-2 text-sm"
-            />
-            <button onClick={handleSend} disabled={sending}
-              className="bg-red-500 text-white px-4 py-2 rounded text-sm disabled:opacity-50">
-              Send
-            </button>
+        {/* Reply box */}
+        {isHuman && !isTerminal ? (
+          <div className="px-5 py-3 border-t border-gray-200 bg-white shrink-0">
+            <div className="flex gap-2">
+              <input
+                value={replyText}
+                onChange={e => setReplyText(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
+                placeholder="Type a reply…"
+                className="flex-1 border border-gray-200 rounded-xl px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300"
+              />
+              <button
+                onClick={handleSend} disabled={sending || !replyText.trim()}
+                className="bg-indigo-500 hover:bg-indigo-600 disabled:opacity-40 text-white px-5 py-2 rounded-xl text-sm font-medium"
+              >
+                {sending ? '…' : 'Send'}
+              </button>
+            </div>
+            {error && <p className="text-red-500 text-xs mt-1">{error}</p>}
+          </div>
+        ) : !isHuman && !isTerminal ? (
+          <div className="px-5 py-2.5 border-t border-gray-200 bg-white text-xs text-gray-400 text-center shrink-0">
+            🤖 Bot is managing this conversation — click "Take over" to reply
+          </div>
+        ) : (
+          <div className="px-5 py-2.5 border-t border-gray-200 bg-gray-50 text-xs text-gray-400 text-center shrink-0">
+            Conversation ended
           </div>
         )}
-        {error && <p className="text-red-500 text-xs mt-1">{error}</p>}
       </div>
 
       {/* Sidebar */}
-      <aside className="w-72 border-l border-gray-200 p-4 bg-white overflow-y-auto">
-        <h3 className="font-semibold text-gray-700 mb-3 text-sm">Shipment</h3>
-        {conv.shipment ? (
-          <dl className="text-xs space-y-1 text-gray-600">
-            <div><dt className="text-gray-400 inline">Brand </dt><dd className="inline font-medium">{conv.shipment.brand}</dd></div>
-            <div><dt className="text-gray-400 inline">Status </dt><dd className="inline">{conv.shipment.status}</dd></div>
-            <div><dt className="text-gray-400 inline">Payment </dt><dd className="inline">{conv.shipment.payment_mode} {conv.shipment.cod_amount ? `₹${conv.shipment.cod_amount}` : ''}</dd></div>
-            {conv.shipment.address && (
-              <div><dt className="text-gray-400 block">Address</dt>
-                <dd>{conv.shipment.address.line1}, {conv.shipment.address.city} {conv.shipment.address.pincode}</dd>
-              </div>
-            )}
-          </dl>
-        ) : <p className="text-xs text-gray-400">No shipment data</p>}
+      <aside className="w-72 border-l border-gray-200 bg-white overflow-y-auto shrink-0">
+        <div className="p-5 space-y-5">
+          {/* Shipment */}
+          <section>
+            <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Shipment</h3>
+            {conv.shipment ? (
+              <dl className="space-y-2 text-sm">
+                <Row label="Brand" value={conv.shipment.brand} />
+                <Row label="AWB" value={<span className="font-mono text-xs">{conv.shipment.awb}</span>} />
+                <Row label="Status" value={<StatusBadge label={conv.shipment.status} />} />
+                <Row label="Payment" value={
+                  `${conv.shipment.payment_mode ?? '—'}${conv.shipment.cod_amount ? ` ₹${conv.shipment.cod_amount}` : ''}`
+                } />
+                {conv.shipment.address && (
+                  <div>
+                    <dt className="text-xs text-gray-400 mb-0.5">Address</dt>
+                    <dd className="text-xs text-gray-700 leading-relaxed">
+                      {conv.shipment.address.line1}<br />
+                      {conv.shipment.address.city} {conv.shipment.address.pincode}
+                    </dd>
+                  </div>
+                )}
+                {conv.shipment.items && conv.shipment.items.length > 0 && (
+                  <div>
+                    <dt className="text-xs text-gray-400 mb-0.5">Items</dt>
+                    <dd className="text-xs text-gray-700">
+                      {conv.shipment.items.map(i => `${i.name} × ${i.qty}`).join(', ')}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            ) : <p className="text-xs text-gray-400">No data</p>}
+          </section>
 
-        {conv.ndr && (
-          <>
-            <h3 className="font-semibold text-gray-700 mt-4 mb-3 text-sm">NDR</h3>
-            <dl className="text-xs space-y-1 text-gray-600">
-              <div><dt className="text-gray-400 inline">ID </dt><dd className="inline font-mono">{conv.ndr.ndr_id}</dd></div>
-              <div><dt className="text-gray-400 inline">Reason </dt><dd className="inline">{conv.ndr.reason_code}</dd></div>
-              <div><dt className="text-gray-400 inline">Attempt </dt><dd className="inline">#{conv.ndr.attempt_no}</dd></div>
-              <div><dt className="text-gray-400 inline">Status </dt><dd className="inline">{conv.ndr.outreach_status}</dd></div>
-            </dl>
-          </>
-        )}
+          {/* NDR */}
+          {conv.ndr && (
+            <section>
+              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">NDR</h3>
+              <dl className="space-y-2 text-sm">
+                <Row label="ID" value={<span className="font-mono text-xs">{conv.ndr.ndr_id}</span>} />
+                <Row label="Reason" value={conv.ndr.reason_code?.replace(/_/g,' ')} />
+                <Row label="Attempt" value={`#${conv.ndr.attempt_no}`} />
+                <Row label="Outreach" value={<StatusBadge label={conv.ndr.outreach_status} />} />
+                {conv.ndr.courier_remark && (
+                  <div>
+                    <dt className="text-xs text-gray-400 mb-0.5">Courier note</dt>
+                    <dd className="text-xs text-gray-600 italic">{conv.ndr.courier_remark}</dd>
+                  </div>
+                )}
+              </dl>
+            </section>
+          )}
+
+          {/* Proposal */}
+          {conv.proposal && (
+            <section>
+              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Proposal</h3>
+              <dl className="space-y-2 text-sm">
+                <Row label="Action" value={conv.proposal.action_type.replace(/_/g,' ')} />
+                <Row label="Status" value={<StatusBadge label={conv.proposal.status} />} />
+                <Row label="Rev" value={`#${conv.proposal.revision}`} />
+                {conv.proposal.payload && Object.entries(conv.proposal.payload).map(([k, v]) => (
+                  <Row key={k} label={k} value={String(v)} />
+                ))}
+              </dl>
+            </section>
+          )}
+        </div>
       </aside>
+    </div>
+  )
+}
+
+function Row({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-2">
+      <dt className="text-xs text-gray-400 shrink-0">{label}</dt>
+      <dd className="text-xs text-gray-700 text-right">{value ?? '—'}</dd>
     </div>
   )
 }

@@ -8,9 +8,18 @@ export default defineConfig({
     proxy: {
       '/api': 'http://127.0.0.1:8001',
       '/health': 'http://127.0.0.1:8001',
-    }
+    },
   },
   build: {
     outDir: 'dist',
-  }
+    chunkSizeWarningLimit: 800,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          vendor: ['react', 'react-dom', 'react-router-dom'],
+          charts: ['recharts'],
+        },
+      },
+    },
+  },
 })

@@ -8,8 +8,9 @@ on:
 
 jobs:
   backend:
-    name: Backend tests
+    name: Backend — import check + unit tests
     runs-on: ubuntu-latest
+
     services:
       postgres:
         image: postgres:16-alpine
@@ -30,10 +31,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
 
       - name: Install dependencies
         working-directory: backend
@@ -45,28 +47,61 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_rescue_test
         run: alembic upgrade head
 
-      - name: Run tests
+      - name: Verify all modules import
         working-directory: backend
         env:
           DATABASE_URL: postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_rescue_test
-          TMS_API_KEY: fake_key_for_tests
-          SECRET_KEY: test_secret_key_32_plus_bytes_xxxx
+          TMS_API_KEY: fake_key_for_ci
+          SECRET_KEY: ci_secret_key_32_plus_bytes_xxxxxx
+          ENABLE_EVAL: "true"
+        run: |
+          python -c "
+          import app.main
+          import app.api.analytics
+          import app.api.webhooks
+          import app.api.ops
+          import app.api.chat
+          import app.api.eval
+          import app.workers.reconcile
+          import app.workers.polling
+          import app.workers.tms_writer
+          import app.workers.reminder
+          import app.workers.opt_out_sync
+          print('All modules imported OK')
+          "
+
+      - name: Run unit tests
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_rescue_test
+          TMS_API_KEY: fake_key_for_ci
+          SECRET_KEY: ci_secret_key_32_plus_bytes_xxxxxx
           ENABLE_EVAL: "true"
         run: pytest tests/ -v --tb=short
 
   frontend:
-    name: Frontend build
+    name: Frontend — production build
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: "npm"
-          cache-dependency-path: frontend/package.json
+          cache-dependency-path: frontend/package-lock.json
+
       - name: Install
         working-directory: frontend
-        run: npm install
+        run: npm ci
+
       - name: Build
         working-directory: frontend
         run: node_modules/.bin/vite build
+
+      - name: Check output exists
+        run: |
+          test -f frontend/dist/index.html
+          test -f frontend/dist/assets/index-*.js
+          echo "Frontend build OK"

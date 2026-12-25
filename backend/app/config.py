@@ -11,9 +11,9 @@ class Settings(BaseSettings):
     tms_api_key: str = ""
 
     # Model
-    model_provider: str = "openai"
+    model_provider: str = "gemini"
     model_api_key: str = ""
-    model_name: str = "gpt-4o-mini"
+    model_name: str = "gemini-2.0-flash-lite"
 
     # Evaluation
     enable_eval: bool = False

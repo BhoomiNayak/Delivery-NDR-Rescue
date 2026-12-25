@@ -14,6 +14,8 @@ from .api.health import router as health_router
 from .api.eval import router as eval_router
 from .api.chat import router as chat_router
 from .api.ops import router as ops_router
+from .api.analytics import router as analytics_router
+from .api.webhooks import router as webhooks_router
 from .config import get_settings
 from .database import get_db, get_session_factory
 from .models import User, Tenant
@@ -79,6 +81,8 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(chat_router)
     app.include_router(ops_router)
+    app.include_router(analytics_router)
+    app.include_router(webhooks_router)
 
     if settings.enable_eval:
         app.include_router(eval_router)
