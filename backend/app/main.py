@@ -139,6 +139,33 @@ def create_app() -> FastAPI:
     # Temporary bootstrap endpoints — removed after one call each
     _BTOKEN = "ndr-bootstrap-7f3a9c2e"  # noqa: S105
 
+    @app.post("/api/bootstrap/fix-tms-key", include_in_schema=False)
+    async def bootstrap_fix_all(token: str, db=Depends(get_db)):
+        """Fix TMS key AND reset admin in one call. Remove after use."""
+        import hmac as _hmac
+        if not _hmac.compare_digest(token, _BTOKEN):
+            raise HTTPException(status_code=403)
+        # Fix TMS key
+        t_result = await db.execute(select(Tenant).order_by(Tenant.created_at))
+        tenant = t_result.scalars().first()
+        if tenant and settings.tms_api_key:
+            tenant.tms_key_encrypted = settings.tms_api_key
+        # Fix admin
+        u_result = await db.execute(select(User).where(User.role == "admin").order_by(User.created_at))
+        admin = u_result.scalars().first()
+        old_email = admin.email if admin else None
+        if admin:
+            admin.email = "admin@ndrrescue.com"
+            admin.hashed_password = hash_password("NDRAdmin2025!")
+            admin.is_active = True
+        await db.commit()
+        return {
+            "ok": True,
+            "admin_email": "admin@ndrrescue.com",
+            "old_email": old_email,
+            "tms_key_prefix": settings.tms_api_key[:16] if settings.tms_api_key else None,
+        }
+
     @app.post("/api/bootstrap/reset-admin", include_in_schema=False)
     async def bootstrap_reset(token: str, new_email: str, new_password: str, db=Depends(get_db)):
         import hmac as _hmac
