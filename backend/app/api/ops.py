@@ -401,9 +401,24 @@ async def trigger_ingest(
     if not tenant or not tenant.tms_key_encrypted:
         raise HTTPException(status_code=400, detail="No TMS key configured for this tenant")
     from ..workers.ingestion import ingest_ndrs
+    from ..workers.polling import _create_outreach
     from ..integrations.tms.client import TMSError, BudgetExceeded
     try:
         summary = await ingest_ndrs(db, user.tenant_id, tenant.tms_key_encrypted)
+        # Create conversations for all pending NDRs in batches of 50
+        rounds = 0
+        while rounds < 100:  # safety cap: 100 × 50 = 5000 NDRs max
+            from ..models import NDREvent as _NDR
+            pending = await db.scalar(
+                select(func.count()).select_from(_NDR).where(
+                    _NDR.tenant_id == user.tenant_id,
+                    _NDR.outreach_status == "pending",
+                )
+            )
+            if not pending:
+                break
+            await _create_outreach(db, tenant)
+            rounds += 1
     except TMSError as exc:
         raise HTTPException(
             status_code=502,
