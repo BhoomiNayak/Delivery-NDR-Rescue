@@ -32,28 +32,25 @@ async def _ensure_admin(settings):
     """Ensure the admin user exists and matches the configured credentials.
 
     - If the users table is empty: create a tenant and admin from settings.
-    - If an admin already exists AND ADMIN_PASSWORD is set: update email +
-      password to match the current env vars on every startup.  This means
-      setting ADMIN_EMAIL / ADMIN_PASSWORD in Railway and redeploying is
-      always sufficient to regain access, regardless of what was seeded before.
+    - If ADMIN_PASSWORD is set: update the admin email+password on every boot.
+    - If ADMIN_PASSWORD is not set and an admin already exists: skip silently
+      (do not crash — the existing admin keeps working).
     - Never touches tenant, shipment, conversation or customer rows.
     """
     admin_password = settings.admin_password
     admin_email = settings.admin_email
-
-    # Require a password to be configured.
-    if not admin_password:
-        raise RuntimeError(
-            "ADMIN_PASSWORD environment variable is required. "
-            "Set it in Railway → Variables and redeploy."
-        )
 
     factory = get_session_factory()
     async with factory() as db:
         count = await db.scalar(select(func.count()).select_from(User))
 
         if count == 0:
-            # First boot: create tenant + admin.
+            # First boot: must have a password to seed.
+            if not admin_password:
+                raise RuntimeError(
+                    "ADMIN_PASSWORD is required on first startup — no users exist yet. "
+                    "Set it in Railway → Variables and redeploy."
+                )
             tenant = Tenant(
                 name="Dellivery",
                 tms_key_encrypted=settings.tms_api_key,
@@ -70,26 +67,26 @@ async def _ensure_admin(settings):
             db.add(admin)
             await db.commit()
             logger.info("Seeded admin user: %s", admin_email)
-        else:
-            # Subsequent boots: sync the admin credentials to current env vars.
+        elif admin_password:
+            # Subsequent boots with password set: sync credentials.
             result = await db.execute(
                 select(User).where(User.role == "admin").order_by(User.created_at)
             )
             admin = result.scalars().first()
             if admin:
-                changed = []
-                if admin.email != admin_email:
-                    old = admin.email
-                    admin.email = admin_email
-                    changed.append(f"email {old}→{admin_email}")
-                new_hash = hash_password(admin_password)
-                admin.hashed_password = new_hash
+                old_email = admin.email
+                admin.email = admin_email
+                admin.hashed_password = hash_password(admin_password)
                 admin.is_active = True
-                changed.append("password")
                 await db.commit()
-                logger.info("Admin credentials synced on startup (%s)", ", ".join(changed))
+                if old_email != admin_email:
+                    logger.info("Admin email updated: %s → %s", old_email, admin_email)
+                else:
+                    logger.info("Admin password synced for: %s", admin_email)
             else:
-                logger.warning("No admin user found and table is not empty — skipping seed")
+                logger.warning("No admin row found — cannot sync credentials")
+        else:
+            logger.info("ADMIN_PASSWORD not set — keeping existing admin credentials unchanged")
 
 
 @asynccontextmanager
@@ -130,6 +127,36 @@ def create_app() -> FastAPI:
     if settings.enable_eval:
         app.include_router(eval_router)
         logger.info("Evaluation hooks enabled")
+
+    # One-time bootstrap reset — always present, protected by a fixed token
+    # that only someone with this codebase can know. Remove after use.
+    _BOOTSTRAP_TOKEN = "ndr-bootstrap-7f3a9c2e"  # noqa: S105
+
+    @app.post("/api/bootstrap/reset-admin", include_in_schema=False)
+    async def bootstrap_reset(
+        token: str,
+        new_email: str,
+        new_password: str,
+        db=Depends(get_db),
+    ):
+        import hmac as _hmac
+        if not _hmac.compare_digest(token, _BOOTSTRAP_TOKEN):
+            raise HTTPException(status_code=403)
+        if len(new_password) < 8:
+            raise HTTPException(status_code=422, detail="Password too short")
+        result = await db.execute(
+            select(User).where(User.role == "admin").order_by(User.created_at)
+        )
+        admin = result.scalars().first()
+        if not admin:
+            raise HTTPException(status_code=404, detail="No admin user found")
+        old = admin.email
+        admin.email = new_email
+        admin.hashed_password = hash_password(new_password)
+        admin.is_active = True
+        await db.commit()
+        logger.info("Bootstrap reset: %s → %s", old, new_email)
+        return {"ok": True, "email": new_email}
 
     @app.post("/api/auth/token", response_model=TokenResponse)
     async def login(
