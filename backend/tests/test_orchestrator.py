@@ -147,13 +147,201 @@ async def test_reschedule_creates_proposal(db):
     with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
         replies = await process_turn(db, conv, "Kal subah", "fake_key")
     assert len(replies) >= 1
-    # Should show a confirmation
-    assert any("confirm" in r.lower() or "yes" in r.lower() for r in replies)
+    # Should show a read-back confirmation (Fix: check for date/slot content instead of "yes")
+    assert any(
+        "confirm" in r.lower() or "morning" in r.lower() or "subah" in r.lower()
+        for r in replies
+    )
     # Proposal created
     result = await db.execute(select(ProposedAction).where(ProposedAction.conversation_id == conv.id))
     proposals = result.scalars().all()
     assert len(proposals) == 1
     assert proposals[0].action_type == "reattempt"
+
+
+# ── Fix A: address clarify uses proper template, not date string-replace ─────
+
+@pytest.mark.asyncio
+async def test_address_missing_pincode_uses_address_template(db):
+    conv, _, _, _ = await _make_conversation(db)
+    # pincode_ph is None → should trigger CLARIFY_ADDRESS
+    model_out = ModelOutput(
+        intent="address", language="en",
+        line1_ph="[LINE1_1]", city_ph="Mumbai", pincode_ph=None,
+    )
+    with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+        replies = await process_turn(db, conv, "My address is 1 Main St Mumbai", "fake_key")
+    assert len(replies) == 1
+    # Must mention address/pincode — NOT a date-related message
+    text = replies[0].lower()
+    assert "pincode" in text or "address" in text or "முகவரி" in text
+    assert "date" not in text and "தேதி" not in text
+
+
+@pytest.mark.asyncio
+async def test_address_missing_pincode_hindi(db):
+    conv, _, _, _ = await _make_conversation(db, lang="hi")
+    model_out = ModelOutput(
+        intent="address", language="hi",
+        line1_ph="[LINE1_1]", city_ph="मुंबई", pincode_ph=None,
+    )
+    with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+        replies = await process_turn(db, conv, "मेरा पता 1 मुख्य सड़क मुंबई है", "fake_key")
+    assert len(replies) == 1
+    # Hindi template must not contain the English word "date"
+    assert "date" not in replies[0]
+    assert "पिनकोड" in replies[0] or "पता" in replies[0]
+
+
+# ── Fix B: conversation context is passed to classify_intent ─────────────────
+
+@pytest.mark.asyncio
+async def test_classify_receives_context(db):
+    conv, _, _, _ = await _make_conversation(db, state="awaiting_confirmation")
+    # Put a prior bot message in the DB
+    from app.models import Message as Msg
+    bot_msg = Msg(
+        id=str(uuid.uuid4()),
+        conversation_id=conv.id,
+        tenant_id=conv.tenant_id,
+        seq=1,
+        sender="bot",
+        text_enc="Got it! To confirm: re-attempt delivery on 05 Mar 2024 (Tuesday), morning.",
+        created_at=datetime.utcnow(),
+    )
+    db.add(bot_msg)
+    await db.commit()
+
+    captured = {}
+
+    async def mock_classify(text, conversation_context=""):
+        captured["context"] = conversation_context
+        return ModelOutput(intent="confirm", language="en", confirmed=True)
+
+    with patch("app.agent.orchestrator.classify_intent", new=mock_classify):
+        await process_turn(db, conv, "Yes", "fake_key")
+
+    assert "context" in captured
+    assert len(captured["context"]) > 0, "context must not be empty when prior bot messages exist"
+    assert "re-attempt" in captured["context"] or "confirm" in captured["context"].lower()
+
+
+# ── Fix C: out-of-range day_offset returns specific "too far" message, not handoff
+
+@pytest.mark.asyncio
+async def test_reschedule_too_far_ahead(db):
+    conv, _, _, _ = await _make_conversation(db)
+    # day_offset=5 (beyond the 0-3 range)
+    model_out = ModelOutput(intent="reschedule", language="en", day_offset=5, slot="morning")
+    with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+        replies = await process_turn(db, conv, "5 din baad morning", "fake_key")
+    assert len(replies) == 1
+    # Must say "3 days" or "3 din", not escalate to human
+    text = replies[0].lower()
+    assert "3 day" in text or "3 din" in text or "3 நாட்" in text
+    await db.refresh(conv)
+    assert conv.owner != "human", "out-of-range offset must not trigger human handoff"
+
+
+@pytest.mark.asyncio
+async def test_reschedule_offset_none_too_far(db):
+    conv, _, _, _ = await _make_conversation(db)
+    # day_offset=None (model extracted slot but no day)
+    model_out = ModelOutput(intent="reschedule", language="en", day_offset=None, slot="morning")
+    with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+        replies = await process_turn(db, conv, "morning", "fake_key")
+    assert len(replies) == 1
+    await db.refresh(conv)
+    assert conv.owner != "human"
+
+
+# ── Fix D: stale proposal confirmation returns expiry message ─────────────────
+
+@pytest.mark.asyncio
+async def test_confirm_expired_proposal_returns_expiry_message(db):
+    from datetime import date, timedelta
+    conv, _, _, _ = await _make_conversation(db, state="awaiting_confirmation")
+    # Create a proposal for a date that is now in the past
+    past_date = (date.today() - timedelta(days=2)).isoformat()
+    proposal = ProposedAction(
+        id=str(uuid.uuid4()),
+        conversation_id=conv.id,
+        tenant_id=conv.tenant_id,
+        awb="TEST001",
+        revision=1,
+        action_type="reattempt",
+        payload_json={"date": past_date, "slot": "morning"},
+        idempotency_key=str(uuid.uuid4()),
+        status="pending",
+        created_at=datetime.utcnow(),
+    )
+    db.add(proposal)
+    conv.proposal_revision = 1
+    await db.commit()
+
+    model_out = ModelOutput(intent="confirm", language="en", confirmed=True)
+    with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+        replies = await process_turn(db, conv, "Yes", "fake_key")
+
+    assert len(replies) == 1
+    text = replies[0].lower()
+    # Must mention the expiry, not say "being processed"
+    assert "passed" in text or "nikal" in text or "கடந்து" in text or "बीत" in text
+
+
+@pytest.mark.asyncio
+async def test_confirm_while_already_applying(db):
+    conv, _, _, _ = await _make_conversation(db, state="applying")
+    model_out = ModelOutput(intent="confirm", language="en", confirmed=True)
+    with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+        replies = await process_turn(db, conv, "Yes", "fake_key")
+    assert len(replies) == 1
+    text = replies[0].lower()
+    assert "already" in text or "pehle" in text or "process" in text
+
+
+# ── Fix E: Sunday offset returns specific Sunday message ─────────────────────
+
+@pytest.mark.asyncio
+async def test_reschedule_sunday_offset(db):
+    from freezegun import freeze_time
+    # 2024-03-09 is Saturday; offset=1 → Sunday 2024-03-10
+    with freeze_time("2024-03-09 10:00:00"):
+        conv, _, _, _ = await _make_conversation(db)
+        model_out = ModelOutput(intent="reschedule", language="en", day_offset=1, slot="morning")
+        with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+            replies = await process_turn(db, conv, "kal subah", "fake_key")
+    assert len(replies) == 1
+    text = replies[0].lower()
+    assert "sunday" in text or "sunday" in text or "ஞாயிறு" in text or "रविवार" in text
+
+
+# ── Fix F: clarification_question from model is surfaced to customer ──────────
+
+@pytest.mark.asyncio
+async def test_clarify_question_echoed(db):
+    conv, _, _, _ = await _make_conversation(db)
+    model_out = ModelOutput(
+        intent="clarify", language="en",
+        clarification_question="What does 'morning slot' mean?",
+    )
+    with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+        replies = await process_turn(db, conv, "What is morning slot?", "fake_key")
+    assert len(replies) == 1
+    # The question text must appear in the reply
+    assert "morning slot" in replies[0].lower() or "morning" in replies[0].lower()
+
+
+@pytest.mark.asyncio
+async def test_clarify_no_question_redirects(db):
+    conv, _, _, _ = await _make_conversation(db)
+    model_out = ModelOutput(intent="clarify", language="en", clarification_question=None)
+    with patch("app.agent.orchestrator.classify_intent", new=AsyncMock(return_value=model_out)):
+        replies = await process_turn(db, conv, "hmm", "fake_key")
+    assert len(replies) == 1
+    # Falls back to redirect
+    text = replies[0].lower()
+    assert "reschedule" in text or "address" in text or "help" in text
 
 
 @pytest.mark.asyncio

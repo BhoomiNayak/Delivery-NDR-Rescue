@@ -1,6 +1,6 @@
 # Architecture decisions
 
-## Gemini 2.0 Flash Lite as the LLM
+## Gemini 3.5 Flash Lite as the LLM
 
 Chosen for the free tier (15 RPM, 1M TPD). The model only classifies intent — it never receives raw PII, never executes actions. All decisions (date validation, eligibility, confirmation) stay in Python code. If the model returns invalid JSON or times out, the orchestrator falls back to human handoff.
 

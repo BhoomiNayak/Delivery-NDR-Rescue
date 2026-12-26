@@ -40,7 +40,7 @@ npm run dev    # proxies /api to localhost:8001
 4. Set `MODEL_API_KEY=AIza...` in `backend/.env`
 5. Restart the API server
 
-Free tier: 15 requests/min, 1 million tokens/day on `gemini-2.0-flash-lite` — sufficient for the pilot.
+Free tier: 15 requests/min, 1 million tokens/day on `gemini-3.5-flash-lite` — sufficient for the pilot.
 
 ## Sandbox setup
 

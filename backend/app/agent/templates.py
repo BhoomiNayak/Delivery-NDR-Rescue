@@ -131,6 +131,54 @@ CLARIFY_DATE: dict[str, str] = {
     "ta":       "மன்னிக்கவும், அந்த தேதி கிடைக்கவில்லை. இன்று, நாளை, நாளுக்கு அடுத்த நாள், அல்லது 3 நாட்களில் (ஞாயிறு தவிர) தர முடியும். எப்போது — காலை, மதியம் அல்லது மாலை?",
 }
 
+# Fix A: dedicated address-clarify template (replaces the broken .replace("date","address") hack)
+CLARIFY_ADDRESS: dict[str, str] = {
+    "en":       "Could you share the full address? Please include house/flat number, street, landmark, city, and a valid 6-digit pincode.",
+    "hinglish": "Kya aap poora address share kar sakte hain? Ghar/flat number, gali, landmark, city, aur 6-digit pincode zaroori hai.",
+    "hi":       "क्या आप पूरा पता साझा कर सकते हैं? घर/फ्लैट नंबर, सड़क, लैंडमार्क, शहर और 6-अंकीय पिनकोड ज़रूरी है।",
+    "ta":       "முழு முகவரி தரவும். வீடு/ஃபிளாட் எண், தெரு, அடையாளம், நகரம் மற்றும் சரியான 6 இலக்க பின்கோட் தேவை.",
+}
+
+# Fix E: distinct message when the requested day falls on Sunday
+CLARIFY_DATE_SUNDAY: dict[str, str] = {
+    "en":       "We don't deliver on Sundays. Please choose another day: today, tomorrow, day after tomorrow, or 3 days from now — morning, afternoon or evening.",
+    "hinglish": "Sunday ko delivery nahi hoti. Koi aur din choose karein: aaj, kal, parso, ya 3 din baad — subah, dopahar, ya shaam.",
+    "hi":       "रविवार को डिलीवरी नहीं होती। कोई और दिन चुनें: आज, कल, परसों, या 3 दिन बाद — सुबह, दोपहर, या शाम।",
+    "ta":       "ஞாயிற்றுக்கிழமை டெலிவரி இல்லை. வேறு நாள் தேர்ந்தெடுக்கவும்: இன்று, நாளை, நாளுக்கு அடுத்த நாள், அல்லது 3 நாட்களில் — காலை, மதியம் அல்லது மாலை.",
+}
+
+# Fix D: when a confirmed proposal's date has since passed
+CLARIFY_DATE_EXPIRED: dict[str, str] = {
+    "en":       "The previously agreed delivery slot ({date}, {slot}) has passed. Please choose a new day: today, tomorrow, day after, or 3 days from now — morning, afternoon or evening.",
+    "hinglish": "Pehle agree kiya hua slot ({date}, {slot}) ab nikal gaya hai. Naya din choose karein: aaj, kal, parso, ya 3 din baad — subah, dopahar, ya shaam.",
+    "hi":       "पहले तय किया गया स्लॉट ({date}, {slot}) बीत गया है। नया दिन चुनें: आज, कल, परसों, या 3 दिन बाद — सुबह, दोपहर, या शाम।",
+    "ta":       "முன்பு ஒப்புக்கொண்ட ஸ்லாட் ({date}, {slot}) கடந்துவிட்டது. புதிய நாள் தேர்ந்தெடுக்கவும்: இன்று, நாளை, நாளுக்கு அடுத்த நாள், அல்லது 3 நாட்களில் — காலை, மதியம் அல்லது மாலை.",
+}
+
+# Fix C: when day_offset from the model is out of range (e.g. "5 din baad")
+CLARIFY_DATE_TOO_FAR: dict[str, str] = {
+    "en":       "I can only schedule up to 3 days ahead (not Sunday). Please choose: today, tomorrow, day after, or 3 days from now — morning, afternoon or evening.",
+    "hinglish": "Main sirf 3 din aage tak schedule kar sakta hoon (Sunday nahi). Choose karein: aaj, kal, parso, ya 3 din baad — subah, dopahar, ya shaam.",
+    "hi":       "मैं केवल 3 दिन आगे तक शेड्यूल कर सकता हूं (रविवार नहीं)। चुनें: आज, कल, परसों, या 3 दिन बाद — सुबह, दोपहर, या शाम।",
+    "ta":       "3 நாட்கள் வரை மட்டுமே திட்டமிட முடியும் (ஞாயிறு தவிர). தேர்ந்தெடுக்கவும்: இன்று, நாளை, நாளுக்கு அடுத்த நாள், அல்லது 3 நாட்களில் — காலை, மதியம் அல்லது மாலை.",
+}
+
+# Fix F: when model returns a clarifying question we can echo back
+CLARIFY_ECHO: dict[str, str] = {
+    "en":       "{clarification_question} I can help with rescheduling, address update or payment mode change.",
+    "hinglish": "{clarification_question} Main reschedule, address update ya payment mode change mein help kar sakta hoon.",
+    "hi":       "{clarification_question} मैं रीशेड्यूल, पता अपडेट या पेमेंट मोड बदलने में मदद कर सकता हूं।",
+    "ta":       "{clarification_question} மறுதிட்டமிடல், முகவரி புதுப்பிப்பு அல்லது பேமெண்ட் மாற்றுவதில் உதவ முடியும்.",
+}
+
+# Fix D: when customer says YES but action is already in progress
+ALREADY_PROCESSING: dict[str, str] = {
+    "en":       "Your request is already being processed. We'll confirm as soon as the update is verified.",
+    "hinglish": "Aapka request pehle se process ho raha hai. Update verify hote hi confirm kar denge.",
+    "hi":       "आपका अनुरोध पहले से संसाधित हो रहा है। अपडेट सत्यापित होते ही पुष्टि करेंगे।",
+    "ta":       "உங்கள் கோரிக்கை ஏற்கனவே செயலாக்கப்படுகிறது. புதுப்பிப்பு சரிபார்க்கப்பட்டதும் உறுதிப்படுத்துகிறோம்.",
+}
+
 UNSERVICEABLE_PIN: dict[str, str] = {
     "en":       "Sorry, we can't deliver to that pincode ({pincode}). Could you double-check and provide a serviceable pincode?",
     "hinglish": "Sorry, us pincode ({pincode}) par deliver nahi kar sakte. Kya aap sahi pincode check karke bata sakte hain?",

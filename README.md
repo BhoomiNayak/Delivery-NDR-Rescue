@@ -171,7 +171,7 @@ Provisions a fresh sandbox NDR per case (reason/language from the sample, synthe
 - Planning documents (`AGENTS.md`, `ARCHITECTURE.md`) predate implementation and were AI-assisted.
 - Code in this repository (backend, frontend, migrations, evaluation harness, docs) was generated with AI assistance under human direction, then executed and iterated against the live sandbox and Postgres.
 - Human-directed verification actually performed: migrations applied; 1,400 live NDRs ingested with replay deduplication confirmed; evaluator hooks exercised with a real sandbox key (duplicate-start reuse, fresh-conversation greeting, STOP ack-once); Gemini invocation observed with safe fallback on an invalid key; brand list/patch, timeline and analytics endpoints smoke-tested; 34 automated tests passing.
-- Runtime model use: Gemini 2.0 Flash Lite classifies intent on PII-redacted text only; every safety decision lives in code.
+- Runtime model use: Gemini 3.5 Flash Lite classifies intent on PII-redacted text only; every safety decision lives in code.
 
 ## Known limitations
 

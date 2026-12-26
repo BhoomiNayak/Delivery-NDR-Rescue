@@ -46,6 +46,7 @@ export default function ConversationDetailPage() {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const bottomRef = useRef<HTMLDivElement>(null)
+  const [timeline, setTimeline] = useState<TimelineEvent[]>([])
 
   const load = useCallback(() => {
     if (!id) return
@@ -66,6 +67,11 @@ export default function ConversationDetailPage() {
     const t = setInterval(load, 5000)
     return () => clearInterval(t)
   }, [conv?.owner, load])
+
+  useEffect(() => {
+    if (!id) return
+    opsApi.timeline(id).then(setTimeline).catch(() => {})
+  }, [id, conv?.messages?.length])
 
   async function handleTakeover() {
     if (!id) return
@@ -98,12 +104,6 @@ export default function ConversationDetailPage() {
 
   const isHuman = conv.owner === 'human'
   const isTerminal = ['opted_out', 'closed'].includes(conv.state)
-
-  const [timeline, setTimeline] = useState<TimelineEvent[]>([])
-  useEffect(() => {
-    if (!id) return
-    opsApi.timeline(id).then(setTimeline).catch(() => {})
-  }, [id, conv?.messages?.length])
 
   return (
     <div className="flex h-screen">

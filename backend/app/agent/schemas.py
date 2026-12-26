@@ -39,9 +39,12 @@ class ModelOutput(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
 
+    # Fix C: values outside 0-3 are stored as-is so the orchestrator can
+    # return a "too far ahead" message rather than escalating to a human.
+    # The orchestrator is responsible for rejecting out-of-range offsets.
     @field_validator("day_offset")
     @classmethod
     def _valid_offset(cls, v: int | None) -> int | None:
-        if v is not None and v not in (0, 1, 2, 3):
-            raise ValueError("day_offset must be 0-3")
+        if v is not None and v < 0:
+            raise ValueError("day_offset cannot be negative")
         return v

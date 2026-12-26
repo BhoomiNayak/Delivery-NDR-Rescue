@@ -20,7 +20,7 @@ from ..safety.suppression import is_suppressed, suppress_customer
 from ..config import get_settings
 from .schemas import ModelOutput
 from .llm import classify_intent
-from .date_utils import resolve_offset, is_valid_date, format_date, weekday_name, now_ist
+from .date_utils import resolve_offset, is_valid_date, format_date, weekday_name, now_ist, date_invalid_reason
 from . import templates as T
 from ..services.timeline import record
 from ..integrations.tms import check_serviceability
@@ -71,6 +71,21 @@ def _is_terminal(conv: Conversation) -> bool:
     return conv.state in TERMINAL_STATES
 
 
+# Fix B: build a short context string from the last N bot messages so the LLM
+# can correctly classify bare confirmations ("yes", "haan") and corrections.
+async def _build_context(db: AsyncSession, conversation_id: str, limit: int = 3) -> str:
+    result = await db.execute(
+        select(Message)
+        .where(Message.conversation_id == conversation_id, Message.sender == "bot")
+        .order_by(Message.seq.desc())
+        .limit(limit)
+    )
+    msgs = list(reversed(result.scalars().all()))
+    if not msgs:
+        return ""
+    return "Recent bot messages:\n" + "\n".join(f"- {m.text_enc}" for m in msgs)
+
+
 # ── Main entry point ──────────────────────────────────────────────────────────
 
 async def process_turn(
@@ -107,7 +122,9 @@ async def process_turn(
     # 5. Redact and classify
     rmap = RedactionMap()
     redacted, rmap = redact_text(customer_text, rmap)
-    model_output = await classify_intent(redacted)
+    # Fix B: pass recent bot messages so the LLM can resolve bare confirmations
+    context = await _build_context(db, conversation.id)
+    model_output = await classify_intent(redacted, conversation_context=context)
 
     # Persist model usage for ₹-per-rescue costing (tokens only, no text)
     if model_output is not None and getattr(model_output, "tokens_in", 0):
@@ -130,6 +147,8 @@ async def process_turn(
     await _add_message(db, conversation, "customer", customer_text)
 
     # 7. Route
+    import sys as _sys
+    print(f"DIAG _route: intent={model_output.intent if model_output else None} state={conversation.state}", file=_sys.stderr)
     replies = await _route(db, conversation, ndr, shipment, model_output, rmap, lang, tms_api_key)
 
     # 8. Persist replies
@@ -261,7 +280,12 @@ async def _route(
     if intent == "rto":
         return await _handle_rto(db, conversation, ndr, shipment, lang)
 
-    # clarify / unknown
+    # Fix F: use the model's own clarification question when available, otherwise redirect
+    if intent == "clarify" and model_output.clarification_question:
+        return [T.get(T.CLARIFY_ECHO, lang,
+                      clarification_question=model_output.clarification_question)]
+
+    # unknown / off_topic / bare clarify with no question
     return [T.get(T.REDIRECT, lang)]
 
 
@@ -275,11 +299,37 @@ async def _handle_reschedule(
     day_offset = model_output.day_offset
     slot = model_output.slot
 
-    if day_offset is None or slot is None:
+    # DIAG
+    import sys
+    _today = today_ist()
+    _target = resolve_offset(day_offset) if day_offset is not None else None
+    _reason = date_invalid_reason(day_offset)
+    print(f"DIAG _handle_reschedule REACHED", file=sys.stderr)
+    print(f"DIAG today_ist()={_today}  weekday={_today.weekday()}({_today.strftime('%A')})", file=sys.stderr)
+    print(f"DIAG day_offset={day_offset}  slot={slot}", file=sys.stderr)
+    print(f"DIAG resolve_offset={_target}", file=sys.stderr)
+    print(f"DIAG date_invalid_reason={_reason}", file=sys.stderr)
+
+    # Fix C + E: distinguish Sunday, too-far, and missing slot with specific messages
+    reason = date_invalid_reason(day_offset)
+    if reason == "sunday":
+        print("DIAG early return: sunday", file=sys.stderr)
+        return [T.get(T.CLARIFY_DATE_SUNDAY, lang)]
+    if reason in ("too_far", "past"):
+        print("DIAG early return: too_far/past", file=sys.stderr)
+        return [T.get(T.CLARIFY_DATE_TOO_FAR, lang)]
+
+    if slot is None:
+        print("DIAG early return: slot is None", file=sys.stderr)
         return [T.get(T.CLARIFY_DATE, lang)]
 
     target_date = resolve_offset(day_offset)
-    if target_date is None or not is_valid_date(target_date):
+    if target_date is None:
+        print("DIAG early return: resolve_offset returned None", file=sys.stderr)
+        return [T.get(T.CLARIFY_DATE_SUNDAY, lang)]
+
+    if not is_valid_date(target_date):
+        print(f"DIAG early return: is_valid_date({target_date}) is False", file=sys.stderr)
         return [T.get(T.CLARIFY_DATE, lang)]
 
     # Invalidate any prior proposal
@@ -295,6 +345,7 @@ async def _handle_reschedule(
         payload_json={"date": target_date.isoformat(), "slot": slot},
     )
     db.add(proposal)
+    print(f"DIAG proposal INSERT executed: id={proposal.id} date={target_date} slot={slot}", file=sys.stderr)
     conversation.state = "awaiting_confirmation"
     await db.flush()
     await record(db, tenant_id=conversation.tenant_id, event_type="PROPOSAL_CREATED",
@@ -308,6 +359,7 @@ async def _handle_reschedule(
         weekday=weekday_name(target_date),
         slot=slot,
     )
+    print(f"DIAG returning reply: {text!r}", file=sys.stderr)
     return [text]
 
 
@@ -325,7 +377,7 @@ async def _handle_address(
     pincode = resolve_placeholder(pincode_ph or "", rmap) if pincode_ph else None
 
     if not pincode or len(pincode) != 6 or not pincode.isdigit():
-        return [T.get(T.CLARIFY_DATE, lang).replace("date", "address")]  # reuse clarify
+        return [T.get(T.CLARIFY_ADDRESS, lang)]
 
     # Serviceability check
     svc = await check_serviceability(db, tms_api_key, pincode)
@@ -418,6 +470,10 @@ async def _handle_confirm(
     lang: str, rmap: RedactionMap, tms_api_key: str,
     model_output: ModelOutput,
 ) -> list[str]:
+    # Fix D: if the action is already in flight, acknowledge instead of redirecting
+    if conversation.state == "applying":
+        return [T.get(T.ALREADY_PROCESSING, lang)]
+
     if conversation.state != "awaiting_confirmation":
         return [T.get(T.REDIRECT, lang)]
 
@@ -433,13 +489,16 @@ async def _handle_confirm(
     if not proposal:
         return [T.get(T.REDIRECT, lang)]
 
-    # Revalidate eligibility
+    # Fix D: revalidate date and send a specific expiry message with the old slot details
     if proposal.action_type == "reattempt":
         from datetime import date as DateType
         d = DateType.fromisoformat(proposal.payload_json["date"])
         if not is_valid_date(d):
             await _cancel_pending_proposal(db, conversation)
-            return [T.get(T.CLARIFY_DATE, lang)]
+            conversation.state = "collecting"
+            return [T.get(T.CLARIFY_DATE_EXPIRED, lang,
+                          date=format_date(d),
+                          slot=proposal.payload_json.get("slot", ""))]
 
     # Confirm and dispatch via worker job
     proposal.status = "confirmed"

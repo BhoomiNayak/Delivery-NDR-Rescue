@@ -54,6 +54,7 @@ async def run_reminders(db: AsyncSession) -> int:
 
 
 async def _run_job(db: AsyncSession, job: ScheduledJob) -> None:
+    settings = get_settings()
     p = job.payload_json or {}
     conversation_id = p.get("conversation_id")
     conv = await db.get(Conversation, conversation_id)

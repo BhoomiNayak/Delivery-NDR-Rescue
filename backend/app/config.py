@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # Model
     model_provider: str = "gemini"
     model_api_key: str = ""
-    model_name: str = "gemini-2.0-flash-lite"
+    model_name: str = "gemini-3.5-flash-lite"
 
     # Evaluation
     enable_eval: bool = False
