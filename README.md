@@ -1,173 +1,182 @@
 # Dellivery NDR Rescue
 
-A five-day pilot that recovers failed deliveries through multilingual web chat. Customers resolve delivery issues in English, Hinglish, Hindi or Tamil. Confirmed changes write back to the TMS. The desk sees everything live and can take over any conversation.
+Multilingual chat that recovers failed COD deliveries. When a courier files an NDR (non-delivery report), the customer gets a web-chat link in English, Hinglish, Hindi or Tamil; the bot collects a structured fix — reschedule slot, corrected address with live pincode serviceability, prepaid switch, or confirmed return — reads it back for explicit confirmation, and writes it once to the TMS. A live ops console shows every conversation, shipment and append-only timeline, and lets an agent take over any thread. Safety is enforced in code: PII is redacted before any model call, refunds/discounts are never promised, and STOP durably suppresses all further outreach.
+
+**Three-line summary (submission form):**
+
+> Dellivery NDR Rescue recovers failed COD deliveries through multilingual chat (English, Hinglish, Hindi, Tamil), writes confirmed fixes — reschedule, address correction with live pincode serviceability, prepaid switch, RTO — idempotently back to the TMS, and gives the desk a live console with takeover, timelines and metrics. FastAPI + PostgreSQL + Gemini Flash Lite (intent classification only, on PII-redacted text) with a React/TypeScript desk and customer chat served from one origin. Next: WhatsApp delivery channel, downstream delivery evidence for verified-rescue %, and a week-1 control-group rollout.
+
+| Link | Value |
+|---|---|
+| GitHub repository | `https://github.com/<your-username>/dellivery-ndr-rescue` |
+| Live deployment | `https://<your-app>.up.railway.app` |
+| API docs (live) | `<live-url>/api/docs` |
+| Health (live) | `<live-url>/health` |
+
+---
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Test logins](#test-logins)
+- [Quick start](#quick-start)
+- [Required endpoints](#required-endpoints)
+- [Feature status](#feature-status)
+- [Configuration](#configuration)
+- [Tests](#tests)
+- [Evaluation harness](#evaluation-harness)
+- [Docs](#docs)
+- [Repo hygiene](#repo-hygiene)
+- [AI usage log](#ai-usage-log)
+- [Known limitations](#known-limitations)
+
+## What it does
+
+1. **Discovery.** A worker polls the TMS sandbox (`GET /v1/ndr`, paginated), upserts NDRs by tenant+NDR id (duplicates verified harmless on replay), and creates one outreach conversation per eligible NDR with a reason-specific greeting in the customer's language.
+2. **Conversation.** Customer replies are PII-redacted locally, then classified by Gemini Flash Lite for intent/language/date/slot/address placeholders. All decisions — Sunday exclusion, 3-day window, slot enums, eligibility, confirmation semantics, negation, STOP — live in Python code. The bot reads back the exact proposal; only an explicit yes confirms it.
+3. **Write-back.** A confirmed proposal produces exactly one immutable payload with a stable idempotency key. The write worker dispatches it; timeouts or dropped responses trigger reconciliation against fresh TMS state before any retry of the identical payload. Timeline events record every step.
+4. **Ops console.** Live conversation queue with filters, full thread, shipment/NDR/proposal sidebar, per-shipment timeline, takeover/release (bot jobs cancelled atomically), analytics with explicit denominators, integration health, and per-brand settings.
+5. **Safety.** STOP persists suppression, cancels pending work, queues the TMS opt-out, and blocks both bot and human sends. Abuse closes politely; refund/discount demands get a fixed no-promise reply; model failures escalate to a human instead of guessing.
+
+## Test logins
+
+| Surface | URL | Credentials |
+|---|---|---|
+| Ops desk | `/` → login | `admin@dellivery.in` / `admin1234` (seeded on first startup) |
+| Customer chat | `/chat/{token}` from any conversation's "Customer view" link | none — unguessable scoped token |
+| Evaluator hooks | `POST /api/eval/conversations` | any sandbox `tms_api_key`; no desk login |
 
 ## Quick start
 
-**Requirements:** Python 3.11, Node 20, PostgreSQL 16+ (Docker Compose provided)
+Requirements: Python 3.11, Node 20, PostgreSQL 16+ (Docker Compose service provided).
 
 ```bash
-# 1. Clone and configure
-cp .env.example backend/.env
-# Edit backend/.env — set TMS_API_KEY and MODEL_API_KEY (see below)
+# configure
+cp .env.example backend/.env     # then set TMS_API_KEY and MODEL_API_KEY
 
-# 2. Start PostgreSQL
+# database
 docker compose up -d db
 
-# 3. Install Python deps and migrate
+# backend
 cd backend
-python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt    # Windows
-# source .venv/bin/activate && pip install -r requirements.txt  # Linux/Mac
+python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # Windows
+# .venv/bin/pip install -r requirements.txt                             # macOS/Linux
 DATABASE_URL=postgresql+asyncpg://ndr:ndr@127.0.0.1:5432/ndr_rescue \
   .venv/Scripts/alembic upgrade head
 
-# 4. Build frontend
-cd ../frontend && npm install
-node_modules/.bin/vite build
-cd ..
+# frontend (production bundle, served by the API on one origin)
+cd ../frontend && npm install && node_modules/.bin/vite build && cd ../backend
 
-# 5. Start API
-cd backend
+# API + worker (two terminals)
 DATABASE_URL=postgresql+asyncpg://ndr:ndr@127.0.0.1:5432/ndr_rescue \
-  TMS_API_KEY=tms_yourkey ENABLE_EVAL=true \
+  TMS_API_KEY=tms_... ENABLE_EVAL=true \
   .venv/Scripts/uvicorn app.main:app --host 0.0.0.0 --port 8001
-
-# 6. (Optional) Start worker in a second terminal
-DATABASE_URL=... TMS_API_KEY=... python -m app.workers.main
+# python -m app.workers.main    # same env: polling, writes, reminders, opt-out sync
 ```
 
-Open http://localhost:8001 · Default login: `admin@dellivery.in` / `admin1234`
+Open `http://127.0.0.1:8001`, sign in, then **System Health → "Import NDRs from TMS"**.
 
-## Getting a Gemini API key (free)
+Keys:
 
-1. Go to [Google AI Studio](https://aistudio.google.com/)
-2. Click **Get API key** → Create API key
-3. Set `MODEL_API_KEY=AIza...` in `backend/.env`
-4. Restart the API
+- **TMS sandbox key** — `POST https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants {"name":"my-dev"}` → `api_key`.
+- **Gemini key (free)** — aistudio.google.com → *Get API key* → set `MODEL_API_KEY=AIza...`. Without a valid key the full flow still runs; intent turns fall back to human handoff instead of guessing.
 
-Free tier: `gemini-2.0-flash-lite` at 15 RPM / 1 M TPD — sufficient for the pilot.  
-Without a key the bot still works, falling back to human desk handoff for every conversation.
+## Required endpoints
 
-## Getting a sandbox TMS key
+Evaluator contract (exact field names; enabled only with `ENABLE_EVAL=true`):
 
-```bash
-curl -s -X POST https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants \
-  -H 'Content-Type: application/json' -d '{"name":"my-dev"}' | python -m json.tool
-# → {"tenant_id":"...","api_key":"tms_...","ndr_events":2000}
+```http
+POST /api/eval/conversations              {"awb":"...","tms_api_key":"..."}
+→ {"conversation_id":"...","messages":[{"text":"..."}]}
+
+POST /api/eval/conversations/{id}/messages   {"text":"..."}
+→ {"messages":[{"text":"..."}]}
 ```
 
-Set `TMS_API_KEY=tms_...` in `backend/.env`.
+Fetches the supplied AWB from the sandbox with the supplied key, isolates each key into its own tenant, reuses the conversation on duplicate starts, returns only new replies, and awaits write/reconciliation before any success message. Other live routes:
 
-## Evaluator hooks
-
-Enable with `ENABLE_EVAL=true`. Two routes, no dashboard auth:
-
-```
-POST /api/eval/conversations           {"awb":"...","tms_api_key":"..."}
-POST /api/eval/conversations/{id}/messages  {"text":"..."}
-```
-
-Supply your own sandbox key. Each key gets an isolated tenant. See [`ARCHITECTURE.md §7`](ARCHITECTURE.md#7-public-evaluation-contract).
-
-## Running the 300-case evaluation
-
-```bash
-cd backend
-python -m evaluation.runner \
-  --data ../raw/sample_conversations.jsonl \
-  --tms-key tms_yourkey \
-  --base-url http://127.0.0.1:8001 \
-  --out ../evaluation/results.json
-```
-
-## Project layout
-
-```
-backend/
-  app/
-    api/          # chat, ops, analytics, eval, health, webhooks
-    agent/        # orchestrator, Gemini LLM, schemas, templates, date utils
-    integrations/ # TMS HTTP client, rate limiter, typed adapters
-    safety/       # PII redaction, STOP suppression
-    models/       # SQLAlchemy models (16 tables)
-    workers/      # polling, TMS writes, reminders, opt-out sync
-  migrations/     # Alembic versioned schema
-  tests/          # 34 unit + integration tests
-frontend/
-  src/
-    pages/        # Login, Conversations, ConversationDetail, Analytics, Health, Chat
-    features/     # Auth context
-    components/   # StatusBadge, Spinner
-    services/     # API client
-evaluation/
-  runner.py       # 300-case replay harness
-  scenarios.py    # Synthetic regression scenarios
-docs/
-  discovery.md    # Users, baseline, goals, risks
-  decisions.md    # Architecture decisions
-  runbook.md      # Operations and troubleshooting
-  walkthrough.md  # End-to-end demo guide
-```
-
-## Architecture highlights
-
-- **Safety first:** PII is redacted locally before every model call. STOP is durable and blocks all outreach. No raw customer data in logs, traces or model input.
-- **Safe writes:** One idempotency key per confirmed proposal, never changed on retry. Reconciliation reads fresh TMS state on unknown outcomes.
-- **Rate limiting:** 30 requests/min/key serialized in PostgreSQL — works across multiple API processes and the worker.
-- **Durable jobs:** Reminders, handoffs and TMS writes survive restarts. Unique constraint prevents duplicate jobs per episode.
-- **Model is for classification only:** Dates, eligibility, STOP, no-promise rules and confirmation logic all stay in Python code.
-
-## Languages
-
-English, Hinglish (Roman-script Hindi), Hindi (Devanagari), Tamil. All customer-facing messages use reviewed multilingual templates.
-
-## Deployment (Railway)
-
-See [`docs/runbook.md`](docs/runbook.md). Set environment variables from `.env.example`. Run migrations before the API starts. Worker runs as a separate service.
-
-## Tests
-
-```bash
-cd backend
-pytest tests/ -v
-```
-
-34 tests covering state machine, PII canaries, rate limiter, date validation, TMS adapters and health endpoint.
-
-## Outstanding risks
-
-- Downstream delivery evidence needed to compute verified rescue % — unavailable at this stage
-- Real WhatsApp delivery deferred — web chat only in this pilot
-- STOP single-ack interpretation pending ops sign-off
-- Live model accuracy requires monitoring in production; eval replay uses a fake TMS
+| Route | Purpose |
+|---|---|
+| `GET /health` | liveness + DB check |
+| `POST /api/auth/token` | desk login (OAuth2 form) |
+| `GET /api/ops/conversations` (+filters/paging) | queue |
+| `GET /api/ops/conversations/{id}` | thread + shipment/NDR/proposal |
+| `GET /api/ops/conversations/{id}/timeline` | append-only event timeline |
+| `POST /api/ops/conversations/{id}/takeover` `/release` | control transfer |
+| `GET /api/ops/analytics/overview` | contacted/resolved/rescue %/median minutes/₹-per-rescue |
+| `GET /api/analytics/metrics` · `/brands` · `PATCH /api/analytics/brands/{id}` | cost + brand policy |
+| `POST /api/ops/ingest` · `GET /api/ops/health/integration` | import + health |
+| `POST /api/webhooks/ndr` | TMS webhook hint (re-fetches authoritative data) |
 
 ## Feature status
 
 | Area | Status |
 |---|---|
-| Discovery note (docs/discovery.md) | Done — users, baseline, metrics, scope, risks |
-| TMS client: retries, backoff, rate limit, pagination | Done — shared client, 30 req/min in Postgres |
-| Idempotent write-back (no double reschedule) | Done — stable key per proposal, reconciliation worker |
-| Conversation agent, 5 reasons, 4 languages | Done — Gemini intent-only + code decisions |
-| Pincode serviceability check | Done — live TMS check before address confirmation |
-| Read-back confirmation before write | Done |
-| One reminder, then handoff (45/90 min) | Done — durable jobs, cancelled on reply/takeover |
-| Polite close on refusal/abuse | Done |
-| Write-back timeline per shipment | Done — append-only events + desk timeline panel |
-| Ops console: filters, detail, takeover, metrics | Done |
-| Metrics: contacted, resolved, rescue %, median resolution, ₹/rescue | Done |
-| Brand config (tone, actions, languages) | Done — seeded on import, editable in desk |
-| Safety: PII redaction, no-promise replies, STOP opt-out | Done |
-| Eval harness on 300 samples | Built (evaluation/runner.py) — full run pending model key budget |
-| Tests | 34 passing (state machine, redaction canaries, rate limit, dates, adapters) |
-| Deployment | Docker Compose + Railway-ready Dockerfile; live deploy pending |
-| Outbound voice call (bonus) | Not built — deferred by scope |
+| Discovery note (`docs/discovery.md`) | Done |
+| TMS client: bounded retries/backoff, Retry-After, 30/min rate limit, pagination | Done |
+| Idempotent write-back, reconciliation worker, duplicate-write prevention | Done |
+| Five reason-specific flows, 4 languages incl. Devanagari + Tamil script | Done |
+| Live pincode serviceability before address confirmation | Done |
+| Read-back confirmation; changes invalidate prior proposal | Done |
+| One reminder (45 m) then handoff (90 m), cancelled on reply/takeover/STOP | Done |
+| Polite closure on refusal/abuse; fixed no-promise replies | Done |
+| Append-only timeline events + desk timeline panel | Done (records from instrumentation forward) |
+| Ops console: filters, detail, takeover, analytics, health, brand settings | Done |
+| Safety: PII redaction, STOP suppression + TMS opt-out sync | Done |
+| Gemini intent classification | Implemented; live invocation verified — **pending valid `AIza…` key** (current env held an invalid token, so turns safely hand off) |
+| Eval harness, 300-sample replay | Built (`evaluation/runner.py`) — full run blocked by sandbox `POST /v1/sandbox/ndr` returning 500 at time of writing; reads unaffected |
+| Tests | 34 passing (see below) |
+| Deployment | Dockerfile + compose + Railway runbook — **live URL pending your deploy** |
+| Bonus: outbound voice | Not built (explicitly deferred) |
+
+## Configuration
+
+All values documented in [`.env.example`](.env.example) — placeholders only, no secrets committed. Covers `DATABASE_URL`, `TMS_BASE_URL`, `TMS_API_KEY`, `MODEL_PROVIDER/MODEL_API_KEY/MODEL_NAME`, `ENABLE_EVAL` (default false), auth/link secrets, `PUBLIC_ORIGIN`, reminder/handoff timings, per-1k token prices for ₹-per-rescue costing, and worker intervals. Frontend never receives secrets (Vite vars unused).
+
+## Tests
+
+```bash
+cd backend && pytest tests/ -v
+```
+
+Last full local run: **34 passed** — orchestrator state machine (STOP ack-once, negation cancels proposal, abuse close, no-promise, model-failure handoff, job cancellation), PII-redaction canaries, rolling rate limiter (30 allowed / 31st blocked / keys independent), IST date rules (Sunday rejection, window bounds), typed TMS adapters (date/slot/pincode/mode validation), health endpoint. CI (`.github/workflows/ci.yml`) additionally gates module imports, migrations against Postgres, and the frontend production build. Not covered by automation: the 300-case live replay (pending sandbox recovery) and Railway deployment smoke — both listed as outstanding, not claimed as passed.
+
+## Evaluation harness
+
+```bash
+cd backend
+python -m evaluation.runner --data ../raw/sample_conversations.jsonl \
+  --tms-key tms_... --base-url http://127.0.0.1:8001 \
+  --out ../evaluation/results.json
+```
+
+Provisions a fresh sandbox NDR per case (reason/language from the sample, synthetic names), replays `customer_turns` through the same public evaluator hooks, and scores action/slot/STOP-compliance per language and reason, writing sanitized results. Gold is used only for scoring; the orchestrator never sees it.
+
+## Docs
+
+- [`docs/discovery.md`](docs/discovery.md) — users, baseline, metrics, scope, risks (≤2 pages)
+- [`docs/walkthrough.md`](docs/walkthrough.md) — reviewer end-to-end demo incl. Hinglish re-attempt, Tamil pincode correction, STOP, takeover, TMS verification
+- [`docs/runbook.md`](docs/runbook.md) — local setup, Railway deployment, key acquisition, troubleshooting
+- [`docs/decisions.md`](docs/decisions.md) — trade-offs (model-for-classification-only, PG-serialized rate limit, stable idempotency keys, STOP single-ack)
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — components, trust boundaries, safe-write protocol, evaluator contract, implemented data model
+
+## Repo hygiene
+
+- `.gitignore` excludes `raw/`, `*.zip`, `tms.txt`, `.env` (except `.env.example`), secrets/sandbox JSONs, dumps, logs, unredacted reports, dependency folders, build output.
+- Full-history secret scan performed (TMS/Gemini/OpenAI key patterns): only placeholders and local dummy DB credentials found; real keys live only in the untracked `backend/.env`.
+- Raw personal data (`raw/ndr_events.jsonl`, sample conversations) is never committed; demo traffic uses sandbox-seeded synthetic records.
 
 ## AI usage log
 
-- Planning/scoping: the AGENTS.md and ARCHITECTURE.md handoff documents were authored with AI assistance before implementation began.
-- Implementation: backend (models, TMS client, orchestrator, workers, APIs), frontend (all pages), migrations, evaluation harness and docs in this repo were generated with AI assistance under human direction, then run and iterated against the live sandbox.
-- Verification actually executed by a human-directed loop: Postgres migrations applied, 1,300+ live NDRs ingested with deduplication verified, evaluator hooks exercised with a real sandbox key, STOP behaviour confirmed live, 34 automated tests passing.
-- Model use at runtime: Gemini 2.0 Flash Lite classifies intent on PII-redacted text only; all safety decisions live in code.
+- Planning documents (`AGENTS.md`, `ARCHITECTURE.md`) predate implementation and were AI-assisted.
+- Code in this repository (backend, frontend, migrations, evaluation harness, docs) was generated with AI assistance under human direction, then executed and iterated against the live sandbox and Postgres.
+- Human-directed verification actually performed: migrations applied; 1,400 live NDRs ingested with replay deduplication confirmed; evaluator hooks exercised with a real sandbox key (duplicate-start reuse, fresh-conversation greeting, STOP ack-once); Gemini invocation observed with safe fallback on an invalid key; brand list/patch, timeline and analytics endpoints smoke-tested; 34 automated tests passing.
+- Runtime model use: Gemini 2.0 Flash Lite classifies intent on PII-redacted text only; every safety decision lives in code.
 
+## Known limitations
+
+- Verified rescue % (deliveries after intervention) needs downstream courier evidence — reported as unavailable rather than estimated.
+- Sandbox NDR-creation endpoint was failing (external) when last checked; the eval replay depends on it and remains pending.
+- STOP interpretation (single ack, never resume) still awaits operations sign-off.
+- Live accuracy of intent classification should be monitored in production; the replay suite uses the sandbox TMS.
+- Voice outreach and production WhatsApp are explicitly out of pilot scope.
