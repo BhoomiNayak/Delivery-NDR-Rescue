@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { ArrowLeft, User, Bot, ExternalLink } from 'lucide-react'
-import { opsApi, ConvDetail, Message } from '../services/api'
+import { opsApi, ConvDetail, Message, TimelineEvent } from '../services/api'
 import StatusBadge from '../components/StatusBadge'
 import Spinner from '../components/Spinner'
 
@@ -98,6 +98,12 @@ export default function ConversationDetailPage() {
 
   const isHuman = conv.owner === 'human'
   const isTerminal = ['opted_out', 'closed'].includes(conv.state)
+
+  const [timeline, setTimeline] = useState<TimelineEvent[]>([])
+  useEffect(() => {
+    if (!id) return
+    opsApi.timeline(id).then(setTimeline).catch(() => {})
+  }, [id, conv?.messages?.length])
 
   return (
     <div className="flex h-screen">
@@ -252,6 +258,34 @@ export default function ConversationDetailPage() {
               </dl>
             </section>
           )}
+          {/* Timeline */}
+          <section>
+            <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">
+              Timeline ({timeline.length})
+            </h3>
+            {timeline.length === 0 ? (
+              <p className="text-xs text-gray-400">No events recorded yet.</p>
+            ) : (
+              <ol className="space-y-2">
+                {timeline.map(e => (
+                  <li key={e.id} className="text-xs">
+                    <span className="text-gray-400 tabular-nums">
+                      {new Date(e.occurred_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}
+                    </span>{' '}
+                    <span className="font-medium text-gray-700">
+                      {e.event_type.replace(/_/g, ' ').toLowerCase()}
+                    </span>{' '}
+                    <span className="text-gray-400">· {e.actor}</span>
+                    {e.details && Object.keys(e.details).length > 0 && (
+                      <span className="text-gray-400">
+                        {' '}({Object.entries(e.details).map(([k, v]) => `${k}=${String(v)}`).join(', ')})
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
         </div>
       </aside>
     </div>

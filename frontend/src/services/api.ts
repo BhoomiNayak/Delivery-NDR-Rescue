@@ -94,6 +94,28 @@ export interface Analytics {
   human_owned: number
   rescue_rate: number
   contact_rate: number
+  median_resolution_minutes?: number | null
+  resolution_sample_size?: number
+  cost_inr_estimate?: number
+  inr_per_rescued_estimate?: number
+  cost_basis?: string
+}
+
+export interface TimelineEvent {
+  id: string
+  event_type: string
+  actor: string
+  correlation_id: string | null
+  details: Record<string, unknown>
+  occurred_at: string
+}
+
+export interface BrandConfig {
+  id: string
+  name: string
+  tone: string
+  supported_languages: string[]
+  allowed_actions: string[]
 }
 
 export interface ReasonBreakdown {
@@ -149,4 +171,16 @@ export const opsApi = {
 
   integrationHealth: () =>
     apiFetch<IntegrationHealth>('/ops/health/integration'),
+
+  timeline: (id: string) =>
+    apiFetch<TimelineEvent[]>(`/ops/conversations/${id}/timeline`),
+
+  listBrands: () =>
+    apiFetch<BrandConfig[]>('/analytics/brands'),
+
+  updateBrand: (id: string, patch: Partial<Pick<BrandConfig, 'tone' | 'supported_languages' | 'allowed_actions'>>) =>
+    apiFetch<BrandConfig>(`/analytics/brands/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
 }

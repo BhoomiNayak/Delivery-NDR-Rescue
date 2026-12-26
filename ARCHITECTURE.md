@@ -188,3 +188,21 @@ Use a compact white and charcoal interface with restrained red accents, labelled
 | ₹ per rescue | Model, channel, infrastructure and human costs divided by distinct verified rescues. Show ₹ per completed corrective action separately |
 
 Show missing delivery evidence or zero denominators as unavailable. Label estimated costs, price basis, attribution window and cohort coverage. Compare with a control group before claiming incremental savings.
+
+## 9. Implemented data model
+
+PostgreSQL tables created by Alembic revision  001:
+
+- 	enants, rands, users — tenant scoping, per-brand tone/languages/allowed actions, desk roles
+- shipments — unique per tenant+AWB; protected customer fields stored server-side only
+- 
+dr_events — unique per tenant+NDR id; attempt and outreach timestamps for SLA metrics
+- conversations, messages — state machine (contacted → collecting → validating → awaiting_confirmation → applying → verified, plus opted_out, closed, handed_off, human_owned), ordered turns, owner tracking
+- proposed_actions, 	ms_actions — one immutable payload + stable idempotency key per confirmed proposal version; attempt counters and verified results
+- 	imeline_events — append-only actor/event/correlation records written on ingest, outreach, proposal created/confirmed, TMS dispatch/verify/reconcile, STOP, takeover and release
+- scheduled_jobs — durable reminders, handoffs, TMS writes and opt-out syncs, unique per purpose+episode
+- ate_reservations — per-credential timestamps backing the 30/min rolling limit
+- opt_outs — durable suppression keyed by hashed phone
+- usage_records, eval_runs — model token usage for ₹-per-rescue costing; evaluator session mapping
+
+Status: implementation complete and verified locally against the live sandbox; see README feature status.

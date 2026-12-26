@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import (
     Conversation, Message, ProposedAction, TmsAction,
-    NDREvent, Shipment, ScheduledJob, OptOut,
+    NDREvent, Shipment, ScheduledJob, OptOut, UsageRecord,
 )
 from ..safety.redaction import redact_text, RedactionMap, resolve_placeholder
 from ..safety.suppression import is_suppressed, suppress_customer
@@ -22,6 +22,7 @@ from .schemas import ModelOutput
 from .llm import classify_intent
 from .date_utils import resolve_offset, is_valid_date, format_date, weekday_name, now_ist
 from . import templates as T
+from ..services.timeline import record
 from ..integrations.tms import check_serviceability
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,18 @@ async def process_turn(
     redacted, rmap = redact_text(customer_text, rmap)
     model_output = await classify_intent(redacted)
 
+    # Persist model usage for ₹-per-rescue costing (tokens only, no text)
+    if model_output is not None and getattr(model_output, "tokens_in", 0):
+        db.add(UsageRecord(
+            tenant_id=conversation.tenant_id,
+            conversation_id=conversation.id,
+            model=settings.model_name,
+            input_tokens=model_output.tokens_in,
+            output_tokens=model_output.tokens_out,
+            input_cost_usd=round(model_output.tokens_in / 1000 * settings.model_input_price_per_1k, 6),
+            output_cost_usd=round(model_output.tokens_out / 1000 * settings.model_output_price_per_1k, 6),
+        ))
+
     # Update language if model detected a different one
     if model_output and model_output.language and model_output.language != conversation.language:
         conversation.language = model_output.language
@@ -177,6 +190,10 @@ async def _handle_stop(
         db.add(job)
 
     conversation.state = "opted_out"
+    await record(db, tenant_id=conversation.tenant_id, event_type="CUSTOMER_OPTED_OUT",
+                actor="customer", conversation_id=conversation.id,
+                ndr_event_id=conversation.ndr_event_id,
+                details={"tms_opt_out_queued": bool(shipment)})
     await _add_message(db, conversation, "customer", "STOP")
     ack = T.get(T.STOP_ACK, lang)
     await _add_message(db, conversation, "bot", ack)
@@ -199,6 +216,9 @@ async def _route(
         # Provider failure → escalate
         conversation.state = "human_owned"
         conversation.owner = "human"
+        await record(db, tenant_id=conversation.tenant_id, event_type="BOT_ESCALATED",
+                    conversation_id=conversation.id, ndr_event_id=conversation.ndr_event_id,
+                    details={"reason": "model_unavailable_or_invalid"})
         return [T.get(T.HANDOFF, lang)]
 
     intent = model_output.intent
@@ -209,6 +229,9 @@ async def _route(
 
     if intent == "abuse":
         conversation.state = "closed"
+        await record(db, tenant_id=conversation.tenant_id, event_type="CLOSED_ABUSE",
+                    actor="customer", conversation_id=conversation.id,
+                    ndr_event_id=conversation.ndr_event_id)
         return [T.get(T.ABUSE_CLOSE, lang)]
 
     if intent == "refund_demand":
@@ -274,6 +297,10 @@ async def _handle_reschedule(
     db.add(proposal)
     conversation.state = "awaiting_confirmation"
     await db.flush()
+    await record(db, tenant_id=conversation.tenant_id, event_type="PROPOSAL_CREATED",
+                conversation_id=conversation.id, ndr_event_id=conversation.ndr_event_id,
+                correlation_id=proposal.id,
+                details={"action_type": "reattempt", "revision": conversation.proposal_revision})
 
     text = T.get(
         T.CONFIRM_REATTEMPT, lang,
@@ -322,6 +349,10 @@ async def _handle_address(
     db.add(proposal)
     conversation.state = "awaiting_confirmation"
     await db.flush()
+    await record(db, tenant_id=conversation.tenant_id, event_type="PROPOSAL_CREATED",
+                conversation_id=conversation.id, ndr_event_id=conversation.ndr_event_id,
+                correlation_id=proposal.id,
+                details={"action_type": "address", "revision": conversation.proposal_revision})
 
     text = T.get(
         T.CONFIRM_ADDRESS, lang,
@@ -348,6 +379,10 @@ async def _handle_prepaid(
     db.add(proposal)
     conversation.state = "awaiting_confirmation"
     await db.flush()
+    await record(db, tenant_id=conversation.tenant_id, event_type="PROPOSAL_CREATED",
+                conversation_id=conversation.id, ndr_event_id=conversation.ndr_event_id,
+                correlation_id=proposal.id,
+                details={"action_type": "prepaid", "revision": conversation.proposal_revision})
     return [T.get(T.CONFIRM_PREPAID, lang)]
 
 
@@ -370,6 +405,10 @@ async def _handle_rto(
     db.add(proposal)
     conversation.state = "awaiting_confirmation"
     await db.flush()
+    await record(db, tenant_id=conversation.tenant_id, event_type="PROPOSAL_CREATED",
+                conversation_id=conversation.id, ndr_event_id=conversation.ndr_event_id,
+                correlation_id=proposal.id,
+                details={"action_type": "rto", "revision": conversation.proposal_revision})
     return [T.get(T.CONFIRM_RTO, lang, brand=brand)]
 
 
@@ -424,6 +463,13 @@ async def _handle_confirm(
     )
     db.add(job)
     await db.flush()
+    await record(db, tenant_id=conversation.tenant_id, event_type="PROPOSAL_CONFIRMED",
+                actor="customer", conversation_id=conversation.id,
+                ndr_event_id=conversation.ndr_event_id,
+                correlation_id=proposal.id,
+                details={"action_type": proposal.action_type,
+                         "revision": proposal.revision,
+                         "idempotency_key": proposal.idempotency_key})
     return [T.get(T.PENDING, lang)]
 
 

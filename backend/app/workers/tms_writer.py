@@ -20,6 +20,7 @@ from ..integrations.tms.adapters import (
 from ..integrations.tms.client import TMSError, BudgetExceeded
 from ..agent import templates as T
 from ..config import get_settings
+from ..services.timeline import record
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,12 @@ async def _execute_write(db: AsyncSession, job: ScheduledJob, tms_api_key: str) 
     tms_action.attempts += 1
     tms_action.last_attempted_at = datetime.utcnow()
     proposed.status = "dispatched"
+    await record(db, tenant_id=proposed.tenant_id, event_type="TMS_DISPATCHED",
+                actor="system", conversation_id=proposed.conversation_id,
+                correlation_id=tms_action.id,
+                details={"action_type": action_type,
+                         "attempt": tms_action.attempts,
+                         "idempotency_key_reused": True})
     await db.commit()
 
     # Execute
@@ -109,6 +116,10 @@ async def _execute_write(db: AsyncSession, job: ScheduledJob, tms_api_key: str) 
         tms_action.response_json = response if isinstance(response, dict) else response.__dict__
         tms_action.verified_at = datetime.utcnow()
         proposed.status = "verified"
+        await record(db, tenant_id=proposed.tenant_id, event_type="TMS_VERIFIED",
+                    actor="tms", conversation_id=proposed.conversation_id,
+                    correlation_id=tms_action.id,
+                    details={"action_type": action_type, "result": "verified"})
         await db.commit()
 
         # Send confirmation message to conversation
@@ -180,9 +191,17 @@ async def _reconcile(
         tms_action.result = "verified"
         tms_action.verified_at = datetime.utcnow()
         proposed.status = "verified"
+        await record(db, tenant_id=proposed.tenant_id, event_type="RECONCILE_VERIFIED",
+                    actor="system", conversation_id=proposed.conversation_id,
+                    correlation_id=tms_action.id,
+                    details={"action_type": proposed.action_type})
     else:
         tms_action.result = "conflict"
         proposed.status = "failed"
+        await record(db, tenant_id=proposed.tenant_id, event_type="RECONCILE_CONFLICT",
+                    actor="system", conversation_id=proposed.conversation_id,
+                    correlation_id=tms_action.id,
+                    details={"action_type": proposed.action_type})
     await db.commit()
 
 

@@ -35,6 +35,9 @@ class ModelOutput(BaseModel):
     confirmed: bool = False
     has_correction: bool = False
     clarification_question: Optional[str] = None
+    # Usage counters (filled by the client, never by the model)
+    tokens_in: int = 0
+    tokens_out: int = 0
 
     @field_validator("day_offset")
     @classmethod

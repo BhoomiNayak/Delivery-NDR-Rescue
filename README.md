@@ -141,3 +141,33 @@ pytest tests/ -v
 - Real WhatsApp delivery deferred — web chat only in this pilot
 - STOP single-ack interpretation pending ops sign-off
 - Live model accuracy requires monitoring in production; eval replay uses a fake TMS
+
+## Feature status
+
+| Area | Status |
+|---|---|
+| Discovery note (docs/discovery.md) | Done — users, baseline, metrics, scope, risks |
+| TMS client: retries, backoff, rate limit, pagination | Done — shared client, 30 req/min in Postgres |
+| Idempotent write-back (no double reschedule) | Done — stable key per proposal, reconciliation worker |
+| Conversation agent, 5 reasons, 4 languages | Done — Gemini intent-only + code decisions |
+| Pincode serviceability check | Done — live TMS check before address confirmation |
+| Read-back confirmation before write | Done |
+| One reminder, then handoff (45/90 min) | Done — durable jobs, cancelled on reply/takeover |
+| Polite close on refusal/abuse | Done |
+| Write-back timeline per shipment | Done — append-only events + desk timeline panel |
+| Ops console: filters, detail, takeover, metrics | Done |
+| Metrics: contacted, resolved, rescue %, median resolution, ₹/rescue | Done |
+| Brand config (tone, actions, languages) | Done — seeded on import, editable in desk |
+| Safety: PII redaction, no-promise replies, STOP opt-out | Done |
+| Eval harness on 300 samples | Built (evaluation/runner.py) — full run pending model key budget |
+| Tests | 34 passing (state machine, redaction canaries, rate limit, dates, adapters) |
+| Deployment | Docker Compose + Railway-ready Dockerfile; live deploy pending |
+| Outbound voice call (bonus) | Not built — deferred by scope |
+
+## AI usage log
+
+- Planning/scoping: the AGENTS.md and ARCHITECTURE.md handoff documents were authored with AI assistance before implementation began.
+- Implementation: backend (models, TMS client, orchestrator, workers, APIs), frontend (all pages), migrations, evaluation harness and docs in this repo were generated with AI assistance under human direction, then run and iterated against the live sandbox.
+- Verification actually executed by a human-directed loop: Postgres migrations applied, 1,300+ live NDRs ingested with deduplication verified, evaluator hooks exercised with a real sandbox key, STOP behaviour confirmed live, 34 automated tests passing.
+- Model use at runtime: Gemini 2.0 Flash Lite classifies intent on PII-redacted text only; all safety decisions live in code.
+

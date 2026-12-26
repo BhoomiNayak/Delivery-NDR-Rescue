@@ -14,9 +14,10 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Shipment, NDREvent, Tenant
+from ..models import Shipment, NDREvent, Tenant, Brand
 from ..integrations.tms import get_ndr_page
 from ..safety.suppression import phone_hash
+from ..services.timeline import record
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +128,23 @@ async def _upsert_event(db: AsyncSession, tenant_id: str, event: dict) -> bool:
             brand=event.get("brand"),
         )
         db.add(ndr)
+        await _ensure_brand(db, tenant_id, event.get("brand"))
+        await record(db, tenant_id=tenant_id, event_type="NDR_INGESTED",
+                     correlation_id=ndr_id,
+                     details={"reason_code": event.get("reason_code"),
+                              "attempt_no": event.get("attempt_no", 1)})
         return True
 
+    await _ensure_brand(db, tenant_id, event.get("brand"))
     return False
+
+
+async def _ensure_brand(db, tenant_id: str, name: str | None) -> None:
+    """Seed a Brand row per distinct brand name so ops can configure policy."""
+    if not name:
+        return
+    result = await db.execute(
+        select(Brand).where(Brand.tenant_id == tenant_id, Brand.name == name)
+    )
+    if not result.scalar_one_or_none():
+        db.add(Brand(tenant_id=tenant_id, name=name))

@@ -16,8 +16,10 @@ from ..database import get_db
 from ..models import (
     Conversation, Message, NDREvent, Shipment, User,
     ProposedAction, TmsAction, ScheduledJob, Tenant,
+    TimelineEvent, UsageRecord,
 )
 from ..api.auth import get_current_user
+from ..services.timeline import record
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/ops", dependencies=[Depends(get_current_user)])
@@ -129,6 +131,12 @@ async def takeover(
     conv.owner = "human"
     conv.owner_user_id = user.id
 
+    await record(db, tenant_id=user.tenant_id, event_type="OWNER_TAKEOVER",
+                actor="agent", conversation_id=conv_id,
+                ndr_event_id=conv.ndr_event_id,
+                correlation_id=user.id,
+                details={"role": user.role})
+
     # Cancel pending bot jobs for this conversation
     await db.execute(
         sa_update(ScheduledJob).where(
@@ -153,6 +161,10 @@ async def release(
         raise HTTPException(status_code=404)
     conv.owner = "bot"
     conv.owner_user_id = None
+    await record(db, tenant_id=user.tenant_id, event_type="OWNER_RELEASE",
+                actor="agent", conversation_id=conv_id,
+                ndr_event_id=conv.ndr_event_id,
+                correlation_id=user.id)
     await db.commit()
     return {"owner": "bot"}
 
@@ -278,6 +290,33 @@ async def analytics_overview(
         )
     ) or 0
 
+    # Median resolution time: verified conversations vs their NDR attempted_at
+    vc_result = await db.execute(
+        select(Conversation).where(
+            Conversation.tenant_id == tid,
+            Conversation.is_eval == False,
+            Conversation.state == "verified",
+        ).limit(1000)
+    )
+    minutes: list[float] = []
+    for c in vc_result.scalars().all():
+        ndr = await db.get(NDREvent, c.ndr_event_id)
+        if ndr and ndr.attempted_at and c.updated_at:
+            delta = (c.updated_at - ndr.attempted_at).total_seconds() / 60
+            if delta >= 0:
+                minutes.append(delta)
+    minutes.sort()
+    median_minutes = round(minutes[len(minutes) // 2], 1) if minutes else None
+
+    # ₹ cost per rescued shipment (estimated, from recorded model usage)
+    cost_usd = await db.scalar(
+        select(func.coalesce(
+            func.sum(UsageRecord.input_cost_usd + UsageRecord.output_cost_usd), 0
+        )).where(UsageRecord.tenant_id == tid)
+    ) or 0
+    cost_inr = round(float(cost_usd) * 83, 2)
+    inr_per_rescued = round(cost_inr / max(resolved, 1), 2)
+
     return {
         "total_ndrs": total_ndrs,
         "contacted": contacted,
@@ -287,6 +326,11 @@ async def analytics_overview(
         "human_owned": human_owned,
         "rescue_rate": round(resolved / max(total_ndrs, 1), 3),
         "contact_rate": round(contacted / max(total_ndrs, 1), 3),
+        "median_resolution_minutes": median_minutes,
+        "resolution_sample_size": len(minutes),
+        "cost_inr_estimate": cost_inr,
+        "inr_per_rescued_estimate": inr_per_rescued,
+        "cost_basis": "estimated from recorded Gemini token usage at ₹83/USD; excludes infra and human time",
     }
 
 
@@ -301,6 +345,46 @@ async def analytics_by_reason(
         ).group_by(NDREvent.reason_code)
     )
     return [{"reason": r, "count": c} for r, c in result.all()]
+
+
+# ── Per-shipment timeline ─────────────────────────────────────────────────────
+
+@router.get("/conversations/{conv_id}/timeline")
+async def conversation_timeline(
+    conv_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Full append-only event timeline for the conversation's shipment."""
+    from sqlalchemy import or_
+
+    conv = await db.get(Conversation, conv_id)
+    if not conv or conv.tenant_id != user.tenant_id:
+        raise HTTPException(status_code=404)
+
+    ndr = await db.get(NDREvent, conv.ndr_event_id)
+
+    q = select(TimelineEvent).where(
+        TimelineEvent.tenant_id == user.tenant_id,
+        or_(
+            TimelineEvent.conversation_id == conv_id,
+            *( [TimelineEvent.ndr_event_id == ndr.id] if ndr else [] ),
+        ),
+    ).order_by(TimelineEvent.occurred_at)
+
+    result = await db.execute(q)
+    events = result.scalars().all()
+    return [
+        {
+            "id": e.id,
+            "event_type": e.event_type,
+            "actor": e.actor,
+            "correlation_id": e.correlation_id,
+            "details": e.details_json or {},
+            "occurred_at": e.occurred_at.isoformat(),
+        }
+        for e in events
+    ]
 
 
 # ── Ingestion trigger ─────────────────────────────────────────────────────────

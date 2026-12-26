@@ -106,11 +106,12 @@ async def classify_intent(
         # Log token counts only
         usage = getattr(response, "usage_metadata", None)
         if usage:
+            output.tokens_in = getattr(usage, "prompt_token_count", 0) or 0
+            output.tokens_out = getattr(usage, "candidates_token_count", 0) or 0
             logger.info(
                 "Gemini intent=%s lang=%s tokens_in=%d tokens_out=%d",
                 output.intent, output.language,
-                getattr(usage, "prompt_token_count", 0),
-                getattr(usage, "candidates_token_count", 0),
+                output.tokens_in, output.tokens_out,
             )
         else:
             logger.info("Gemini intent=%s lang=%s", output.intent, output.language)

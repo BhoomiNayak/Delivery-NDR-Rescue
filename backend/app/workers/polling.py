@@ -128,5 +128,10 @@ async def _create_outreach(db: AsyncSession, tenant) -> None:
 
         # Schedule reminder and handoff
         await schedule_reminder_and_handoff(db, conv, tenant.id)
+
+        from ..services.timeline import record
+        await record(db, tenant_id=tenant.id, event_type="OUTREACH_DISPATCHED",
+                    actor="bot", ndr_event_id=ndr.id, conversation_id=conv.id,
+                    details={"language": lang, "reason_code": ndr.reason_code})
         await db.commit()
         logger.info("Created outreach for NDR %s AWB %s", ndr.ndr_id, ndr.awb)

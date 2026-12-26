@@ -7,6 +7,7 @@ import ConversationDetailPage from './pages/ConversationDetailPage'
 import AnalyticsPage from './pages/AnalyticsPage'
 import ChatPage from './pages/ChatPage'
 import HealthPage from './pages/HealthPage'
+import BrandsPage from './pages/BrandsPage'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { token } = useAuth()
@@ -32,6 +33,7 @@ export default function App() {
           <Route path="conversations" element={<ConversationsPage />} />
           <Route path="conversations/:id" element={<ConversationDetailPage />} />
           <Route path="analytics" element={<AnalyticsPage />} />
+          <Route path="brands" element={<BrandsPage />} />
           <Route path="health" element={<HealthPage />} />
         </Route>
       </Routes>

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models import ScheduledJob, Conversation, Message, NDREvent, Shipment
 from ..agent import templates as T
 from ..config import get_settings
+from ..services.timeline import record
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,9 @@ async def _run_job(db: AsyncSession, job: ScheduledJob) -> None:
             text_enc=text,
         )
         db.add(msg)
+        await record(db, tenant_id=conv.tenant_id, event_type="REMINDER_SENT",
+                    actor="bot", conversation_id=conversation_id,
+                    ndr_event_id=conv.ndr_event_id)
 
     elif job.purpose == "handoff":
         text = T.get(T.HANDOFF, lang)
@@ -107,6 +111,10 @@ async def _run_job(db: AsyncSession, job: ScheduledJob) -> None:
             text_enc=text,
         )
         db.add(msg)
+        await record(db, tenant_id=conv.tenant_id, event_type="HANDED_OFF_NO_REPLY",
+                    actor="bot", conversation_id=conversation_id,
+                    ndr_event_id=conv.ndr_event_id,
+                    details={"since_outreach_minutes": settings.handoff_delay_minutes})
         conv.state = "handed_off"
         conv.owner = "human"
         if ndr:

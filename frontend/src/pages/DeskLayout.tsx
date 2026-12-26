@@ -1,6 +1,6 @@
 import { Outlet, NavLink, Link } from 'react-router-dom'
 import { useAuth } from '../features/auth/AuthContext'
-import { MessageSquare, BarChart2, LogOut, Zap, Activity } from 'lucide-react'
+import { MessageSquare, BarChart2, LogOut, Zap, Activity, Settings } from 'lucide-react'
 
 export default function DeskLayout() {
   const { logout } = useAuth()
@@ -36,6 +36,10 @@ export default function DeskLayout() {
           <NavLink to="/health" className={navCls}>
             <Activity size={15} />
             <span>System Health</span>
+          </NavLink>
+          <NavLink to="/brands" className={navCls}>
+            <Settings size={15} />
+            <span>Brand Settings</span>
           </NavLink>
         </nav>
 
