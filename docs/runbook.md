@@ -25,12 +25,25 @@ npm run dev    # proxies /api to localhost:8001
 
 ## Railway deployment
 
-1. Create a PostgreSQL plugin in your Railway project.
-2. Add a service from this repo, root directory `backend/`.
-3. Set all env vars from `.env.example` (DATABASE_URL auto-injected by Railway plugin).
-4. Set start command: `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-5. Add a second service (worker), same repo/dir, start: `python -m app.workers.main`
-6. Build the frontend locally (`npm run build` in `frontend/`), commit `dist/` or add a build step.
+The live deployment uses the `Dockerfile` at the repo root which builds the frontend and backend into a single image.
+
+1. Connect your GitHub repo to Railway — it detects the `Dockerfile` automatically.
+2. Attach a PostgreSQL plugin; Railway injects `DATABASE_URL` automatically.
+3. Set these environment variables in Railway → Variables:
+
+| Variable | Value |
+|---|---|
+| `ADMIN_EMAIL` | `admin@ndrrescue.com` |
+| `ADMIN_PASSWORD` | `NDRAdmin2025!` |
+| `TMS_API_KEY` | your sandbox key (`tms_...`) |
+| `MODEL_API_KEY` | your Gemini key (`AIza...`) |
+| `SECRET_KEY` | random 32+ byte hex string |
+| `CUSTOMER_LINK_SECRET` | random 32+ byte hex string |
+| `PUBLIC_ORIGIN` | your Railway public URL |
+| `ENABLE_EVAL` | `true` |
+
+4. Click **Deploy**. Railway builds the Docker image, runs `alembic upgrade head`, starts the app on `$PORT`, and on first boot seeds the admin user and creates conversations for all pending NDRs automatically.
+5. The Vercel frontend is deployed separately from the `frontend/` directory. `frontend/vercel.json` rewrites all `/api/*` requests to the Railway backend URL.
 
 ## Getting a Gemini API key (free)
 

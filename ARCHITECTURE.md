@@ -1,6 +1,6 @@
 # Dellivery NDR Rescue
 
-**Design for a five-day pilot.** This document describes the intended system. Implementation and live verification remain pending. See [AGENTS.md](AGENTS.md) for the build order and acceptance tests.
+**Design for a five-day pilot.** This document describes the system as built and deployed. See [AGENTS.md](AGENTS.md) for the original build order and acceptance tests.
 
 ## 1. Business outcome
 
@@ -201,7 +201,8 @@ dr_events — unique per tenant+NDR id; attempt and outreach timestamps for SLA 
 - proposed_actions, 	ms_actions — one immutable payload + stable idempotency key per confirmed proposal version; attempt counters and verified results
 - 	imeline_events — append-only actor/event/correlation records written on ingest, outreach, proposal created/confirmed, TMS dispatch/verify/reconcile, STOP, takeover and release
 - scheduled_jobs — durable reminders, handoffs, TMS writes and opt-out syncs, unique per purpose+episode
-- ate_reservations — per-credential timestamps backing the 30/min rolling limit
+- 
+ate_reservations — per-credential timestamps backing the 30/min rolling limit
 - opt_outs — durable suppression keyed by hashed phone
 - usage_records, eval_runs — model token usage for ₹-per-rescue costing; evaluator session mapping
 

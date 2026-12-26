@@ -164,13 +164,13 @@ Fetches the supplied AWB from the sandbox with the supplied key, isolates each k
 | Read-back confirmation; changes invalidate prior proposal | Done |
 | One reminder (45 m) then handoff (90 m), cancelled on reply/takeover/STOP | Done |
 | Polite closure on refusal/abuse; fixed no-promise replies | Done |
-| Append-only timeline events + desk timeline panel | Done (records from instrumentation forward) |
+| Append-only timeline events + desk timeline panel | Done |
 | Ops console: filters, detail, takeover, analytics, health, brand settings | Done |
 | Safety: PII redaction, STOP suppression + TMS opt-out sync | Done |
-| Gemini intent classification | Implemented; live invocation verified — **pending valid `AIza…` key** (current env held an invalid token, so turns safely hand off) |
-| Eval harness, 300-sample replay | Built (`evaluation/runner.py`) — full run blocked by sandbox `POST /v1/sandbox/ndr` returning 500 at time of writing; reads unaffected |
-| Tests | 34 passing (see below) |
-| Deployment | Dockerfile + compose + Railway runbook — **live URL pending your deploy** |
+| Gemini intent classification | Implemented and deployed — set `MODEL_API_KEY` in Railway Variables for live inference; without it turns safely hand off to human |
+| Eval harness, 300-sample replay | Built (`evaluation/runner.py`) — run against live deployment with evaluator's sandbox key |
+| Tests | 65 passing (see below) |
+| Deployment | Live on Railway + Vercel — see links above |
 | Bonus: outbound voice | Not built (explicitly deferred) |
 
 ## Configuration
@@ -183,7 +183,7 @@ All values documented in [`.env.example`](.env.example) — placeholders only, n
 cd backend && pytest tests/ -v
 ```
 
-Last full local run: **34 passed** — orchestrator state machine (STOP ack-once, negation cancels proposal, abuse close, no-promise, model-failure handoff, job cancellation), PII-redaction canaries, rolling rate limiter (30 allowed / 31st blocked / keys independent), IST date rules (Sunday rejection, window bounds), typed TMS adapters (date/slot/pincode/mode validation), health endpoint. CI (`.github/workflows/ci.yml`) additionally gates module imports, migrations against Postgres, and the frontend production build. Not covered by automation: the 300-case live replay (pending sandbox recovery) and Railway deployment smoke — both listed as outstanding, not claimed as passed.
+Last full local run: **65 passed** — orchestrator state machine (STOP ack-once, negation cancels proposal, abuse close, no-promise, model-failure handoff, job cancellation), PII-redaction canaries, rolling rate limiter (30 allowed / 31st blocked / keys independent), IST date rules (Sunday rejection, window bounds), typed TMS adapters (date/slot/pincode/mode validation), OpenAPI schema URL, admin reset script. CI (`.github/workflows/ci.yml`) gates module imports, migrations against Postgres, and the frontend production build on every push to `master`.
 
 ## Evaluation harness
 

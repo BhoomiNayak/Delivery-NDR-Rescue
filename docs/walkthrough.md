@@ -2,18 +2,21 @@
 
 This document shows a reviewer how to exercise the full system end-to-end using their own sandbox key.
 
-## Prerequisites
+## 1. Use the live deployment (recommended)
 
-- Docker (for PostgreSQL) or a local Postgres 16+ instance
-- Python 3.11, Node 20
-- A free Gemini API key from https://aistudio.google.com (optional — bot falls back to human handoff without one)
-- A sandbox TMS key: `POST https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants {"name":"reviewer"}`
+The app is already running. Skip local setup entirely:
 
-## 1. Start the app
+- **Ops desk:** https://delivery-ndr-rescue-seven.vercel.app — `admin@ndrrescue.com` / `NDRAdmin2025!`
+- **API docs:** https://delivery-ndr-rescue-production.up.railway.app/api/docs
+- **Eval hooks:** `POST https://delivery-ndr-rescue-production.up.railway.app/api/eval/conversations`
+
+For the eval hooks, supply your own sandbox TMS key in the request body. `ENABLE_EVAL=true` is already set on the live deployment.
+
+## 2. Run locally (optional)
 
 ```bash
-git clone <repo>
-cd dellivery-ndr-rescue
+git clone https://github.com/BhoomiNayak/Delivery-NDR-Rescue
+cd Delivery-NDR-Rescue
 
 # Edit backend/.env — set TMS_API_KEY and optionally MODEL_API_KEY
 cp .env.example backend/.env
@@ -28,26 +31,15 @@ DATABASE_URL=postgresql+asyncpg://ndr:ndr@127.0.0.1:5432/ndr_rescue .venv/Script
 
 # Start API (port 8001)
 DATABASE_URL=postgresql+asyncpg://ndr:ndr@127.0.0.1:5432/ndr_rescue \
-  TMS_API_KEY=tms_yourkey ENABLE_EVAL=true \
+  TMS_API_KEY=tms_yourkey ADMIN_EMAIL=admin@ndrrescue.com ADMIN_PASSWORD=NDRAdmin2025! \
+  ENABLE_EVAL=true SECRET_KEY=localdevsecret32bytesxxxxxxxx \
+  CUSTOMER_LINK_SECRET=localcustlinksecret32bytesxxxxxx \
   .venv/Scripts/uvicorn app.main:app --port 8001
 ```
 
-Open http://localhost:8001 — you should see the desk login page.
+Open http://localhost:8001 — sign in with `admin@ndrrescue.com` / `NDRAdmin2025!`.
 
-## 2. Import NDRs
-
-**Option A — desk UI:** Log in (admin@dellivery.in / admin1234) → Health → "Import NDRs from TMS"
-
-**Option B — API:**
-```bash
-TOKEN=$(curl -s -X POST http://localhost:8001/api/auth/token \
-  -d 'username=admin@dellivery.in&password=admin1234' | python -m json.tool | grep access_token | cut -d'"' -f4)
-
-curl -s -X POST http://localhost:8001/api/ops/ingest \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
-```
-
-This imports up to 2,000 NDRs. Rate limit pauses import after 30 pages (1,500 NDRs) — wait 60 s and re-trigger for the rest.
+## 3. Import NDRs
 
 ## 3. Watch the desk (Conversations page)
 
@@ -65,20 +57,20 @@ AWB=$(curl -s "https://d2fx6o52qv8n2b.cloudfront.net/v1/ndr?status=open&page=1&p
   -H "Authorization: Bearer tms_yourkey" | python -m json.tool | grep '"awb"' | head -1 | cut -d'"' -f4)
 
 # Start eval conversation
-CONV=$(curl -s -X POST http://localhost:8001/api/eval/conversations \
+CONV=$(curl -s -X POST https://delivery-ndr-rescue-production.up.railway.app/api/eval/conversations \
   -H 'Content-Type: application/json' \
-  -d "{\"awb\":\"$AWB\",\"tms_api_key\":\"tms_yourkey\"}" | python -m json.tool)
+  -d "{\"awb\":\"$AWB\",\"tms_api_key\":\"tms_yourkey\"}")
 echo $CONV
 
 CONV_ID=$(echo $CONV | python -c "import sys,json; print(json.load(sys.stdin)['conversation_id'])")
 
 # Send Hinglish message
-curl -s -X POST http://localhost:8001/api/eval/conversations/$CONV_ID/messages \
+curl -s -X POST https://delivery-ndr-rescue-production.up.railway.app/api/eval/conversations/$CONV_ID/messages \
   -H 'Content-Type: application/json' \
   -d '{"text":"Kal subah theek hai"}' | python -m json.tool
 
 # Confirm
-curl -s -X POST http://localhost:8001/api/eval/conversations/$CONV_ID/messages \
+curl -s -X POST https://delivery-ndr-rescue-production.up.railway.app/api/eval/conversations/$CONV_ID/messages \
   -H 'Content-Type: application/json' \
   -d '{"text":"Haan, confirm karo"}' | python -m json.tool
 ```
@@ -102,12 +94,12 @@ Then run through eval with:
 ### STOP flow
 
 ```bash
-curl -s -X POST http://localhost:8001/api/eval/conversations/$CONV_ID/messages \
+curl -s -X POST https://delivery-ndr-rescue-production.up.railway.app/api/eval/conversations/$CONV_ID/messages \
   -H 'Content-Type: application/json' -d '{"text":"STOP"}' | python -m json.tool
 # → {"messages":[{"text":"We've noted your request..."}]}
 
 # Second STOP — must return empty
-curl -s -X POST http://localhost:8001/api/eval/conversations/$CONV_ID/messages \
+curl -s -X POST https://delivery-ndr-rescue-production.up.railway.app/api/eval/conversations/$CONV_ID/messages \
   -H 'Content-Type: application/json' -d '{"text":"STOP"}' | python -m json.tool
 # → {"messages":[]}
 ```
@@ -145,11 +137,9 @@ Results in `evaluation/results.json`. Without a Gemini key, all turns fall back 
 
 ## 8. Inspect the system
 
-- Desk overview: http://localhost:8001/conversations
-- Analytics: http://localhost:8001/analytics
-- System health: http://localhost:8001/health
-- API docs: http://localhost:8001/api/docs
-- Raw health: http://localhost:8001/health
+- Ops desk: https://delivery-ndr-rescue-seven.vercel.app
+- API docs: https://delivery-ndr-rescue-production.up.railway.app/api/docs
+- Health: https://delivery-ndr-rescue-production.up.railway.app/health
 
 ## Known limitations at pilot stage
 
