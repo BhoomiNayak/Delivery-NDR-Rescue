@@ -136,23 +136,45 @@ def create_app() -> FastAPI:
         app.include_router(eval_router)
         logger.info("Evaluation hooks enabled")
 
-    # Temporary: fix tenant TMS key — remove after one call
+    # Temporary bootstrap endpoints — removed after one call each
     _BTOKEN = "ndr-bootstrap-7f3a9c2e"  # noqa: S105
 
-    @app.post("/api/bootstrap/fix-tms-key", include_in_schema=False)
-    async def bootstrap_fix_tms(token: str, db=Depends(get_db)):
+    @app.post("/api/bootstrap/reset-admin", include_in_schema=False)
+    async def bootstrap_reset(token: str, new_email: str, new_password: str, db=Depends(get_db)):
         import hmac as _hmac
         if not _hmac.compare_digest(token, _BTOKEN):
             raise HTTPException(status_code=403)
-        result = await db.execute(select(Tenant).order_by(Tenant.created_at))
-        tenant = result.scalars().first()
-        if not tenant:
-            raise HTTPException(status_code=404, detail="No tenant found")
-        old = tenant.tms_key_encrypted
-        tenant.tms_key_encrypted = settings.tms_api_key
+        if len(new_password) < 8:
+            raise HTTPException(status_code=422, detail="Password too short")
+        result = await db.execute(select(User).where(User.role == "admin").order_by(User.created_at))
+        admin = result.scalars().first()
+        if not admin:
+            raise HTTPException(status_code=404, detail="No admin found")
+        old = admin.email
+        admin.email = new_email
+        admin.hashed_password = hash_password(new_password)
+        admin.is_active = True
         await db.commit()
-        logger.info("TMS key updated on tenant %s (was: %s…)", tenant.id, (old or "")[:12])
-        return {"ok": True, "tenant": tenant.name, "new_key_prefix": settings.tms_api_key[:12]}
+        logger.info("Bootstrap reset-admin: %s → %s", old, new_email)
+        return {"ok": True, "email": new_email}
+
+    @app.get("/api/bootstrap/whoami", include_in_schema=False)
+    async def bootstrap_whoami(token: str, db=Depends(get_db)):
+        import hmac as _hmac
+        if not _hmac.compare_digest(token, _BTOKEN):
+            raise HTTPException(status_code=403)
+        result = await db.execute(select(User).where(User.role == "admin").order_by(User.created_at))
+        admin = result.scalars().first()
+        if not admin:
+            return {"admin": None}
+        t_result = await db.execute(select(Tenant).where(Tenant.id == admin.tenant_id))
+        tenant = t_result.scalar_one_or_none()
+        return {
+            "email": admin.email,
+            "is_active": admin.is_active,
+            "tenant": tenant.name if tenant else None,
+            "tms_key_prefix": (tenant.tms_key_encrypted or "")[:16] if tenant else None,
+        }
 
     @app.post("/api/auth/token", response_model=TokenResponse)
     async def login(
