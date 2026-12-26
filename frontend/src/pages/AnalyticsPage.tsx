@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts'
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList } from 'recharts'
 import { opsApi, Analytics, ReasonBreakdown } from '../services/api'
 import Spinner from '../components/Spinner'
 
@@ -13,7 +13,7 @@ function MetricCard({ label, value, sub }: { label: string; value: string | numb
   )
 }
 
-const REASON_COLORS = ['#ef4444','#f97316','#eab308','#22c55e','#3b82f6']
+
 
 export default function AnalyticsPage() {
   const [data, setData] = useState<Analytics | null>(null)
@@ -30,11 +30,12 @@ export default function AnalyticsPage() {
   if (!data) return <div className="p-6 text-red-500">Failed to load analytics</div>
 
   return (
-    <div className="p-6 max-w-5xl">
+    <div className="p-6 max-w-6xl analytics">
       <h1 className="text-lg font-semibold text-gray-900 mb-5">Analytics</h1>
+      <p className="text-sm text-slate-600 -mt-3 mb-6">Delivery exceptions and confirmed transport system actions</p>
 
       {/* Key metrics */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
         <MetricCard label="Total NDRs" value={data.total_ndrs} />
         <MetricCard
           label="Contacted"
@@ -47,13 +48,13 @@ export default function AnalyticsPage() {
           sub="Verified TMS action"
         />
         <MetricCard
-          label="Rescue rate"
+          label="Resolution rate"
           value={`${(data.rescue_rate * 100).toFixed(1)}%`}
           sub="Resolved / total NDRs"
         />
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
         <MetricCard label="Opted out" value={data.opted_out} sub="STOP requests" />
         <MetricCard label="Handed off" value={data.handed_off} sub="To desk agent" />
         <MetricCard label="Human owned" value={data.human_owned} sub="Currently with agent" />
@@ -68,24 +69,18 @@ export default function AnalyticsPage() {
       {reasons.length > 0 && (
         <div className="bg-white border border-gray-200 rounded-xl p-5">
           <h2 className="text-sm font-semibold text-gray-700 mb-4">NDRs by failure reason</h2>
-          <ResponsiveContainer width="100%" height={220}>
-            <BarChart data={reasons} margin={{ top: 0, right: 0, bottom: 40, left: 0 }}>
-              <XAxis
-                dataKey="reason"
-                tick={{ fontSize: 11 }}
-                tickFormatter={v => v.replace('CUSTOMER_', '').replace(/_/g, ' ')}
-                angle={-20}
-                textAnchor="end"
-              />
-              <YAxis tick={{ fontSize: 11 }} />
+          <ResponsiveContainer width="100%" height={270}>
+            <BarChart data={reasons} layout="vertical" margin={{ right: 44 }}>
+              <XAxis type="number" hide />
+              <YAxis type="category" dataKey="reason" width={124} axisLine={false} tickLine={false}
+                tick={{fontSize: 12, fill:'#475569'}}
+                tickFormatter={v => v.replace('CUSTOMER_', '').replace('_REQUESTED','').replace(/_/g, ' ').toLowerCase().replace(/^cod/, 'COD')} />
               <Tooltip
                 formatter={(v: number) => [v, 'NDRs']}
                 labelFormatter={l => l.replace(/_/g, ' ')}
               />
-              <Bar dataKey="count" radius={[4, 4, 0, 0]}>
-                {reasons.map((_, i) => (
-                  <Cell key={i} fill={REASON_COLORS[i % REASON_COLORS.length]} />
-                ))}
+              <Bar dataKey="count" fill="#355584" barSize={20} radius={[0, 5, 5, 0]}>
+                <LabelList dataKey="count" position="right" fontSize={13} fill="#334155" />
               </Bar>
             </BarChart>
           </ResponsiveContainer>
@@ -94,8 +89,8 @@ export default function AnalyticsPage() {
 
       <p className="text-xs text-gray-400 mt-6 leading-relaxed">
         <strong>Notes:</strong> "Resolved" = verified corrective TMS action (reattempt, address, prepaid) or confirmed return.
-        Rescue rate = resolved ÷ total NDRs. Verified rescue % (actual deliveries) requires downstream courier evidence — not yet available.
-        Opted-out and polite-closure counts are shown separately and not included in rescue rate.
+        Resolution rate = resolved ÷ total NDRs. Verified rescue % (actual deliveries) requires downstream courier evidence — not yet available.
+        Opted-out and polite-closure counts are shown separately and not included in resolution rate.
       </p>
     </div>
   )

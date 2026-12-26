@@ -18,7 +18,7 @@ const COLORS: Record<string, string> = {
 export default function StatusBadge({ label }: { label: string }) {
   const cls = COLORS[label] ?? 'bg-gray-100 text-gray-600'
   return (
-    <span className={`inline-flex items-center text-xs font-medium px-2 py-0.5 rounded-full ${cls}`}>
+    <span className={`badge inline-flex items-center text-xs font-medium px-2 py-0.5 rounded-full ${cls}`}>
       {label.replace(/_/g, ' ')}
     </span>
   )

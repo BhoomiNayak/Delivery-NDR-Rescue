@@ -1,30 +1,44 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams } from 'react-router-dom'
-import { Send } from 'lucide-react'
+import type { ConvDetail } from '../services/api'
+import { Send, Truck } from 'lucide-react'
 
 interface Msg { id: string; sender: string; text: string; created_at: string }
 
 const QUICK_REPLIES = ['Yes', 'No', 'Tomorrow morning', 'Day after afternoon', 'STOP']
 
-export default function ChatPage() {
-  const { token } = useParams<{ token: string }>()
-  const [messages, setMessages] = useState<Msg[]>([])
+export default function ChatPage({ demo }: { demo?: { conv: ConvDetail; token: string; refresh: () => Promise<void>; stale: boolean } }) {
+  const params = useParams<{ token: string }>()
+  const token = demo?.token ?? params.token
+  const [pending, setPending] = useState<Msg | null>(null)
+  const [localMessages, setMessages] = useState<Msg[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
-  const [state, setState] = useState('')
+  const [localState, setState] = useState('')
   const [error, setError] = useState('')
+  const state = demo?.conv.state ?? localState
+  const messages = demo ? demo.conv.messages : localMessages
+  const quickReplies = !demo ? QUICK_REPLIES
+    : state === 'awaiting_confirmation' ? ['Yes', 'No', 'STOP']
+    : demo.conv.ndr?.reason_code === 'COD_NOT_READY' ? ['Pay online', 'Deliver later', 'STOP']
+    : demo.conv.ndr?.reason_code === 'ADDRESS_ISSUE' ? ['Update address', 'STOP']
+    : demo.conv.ndr?.reason_code === 'CUSTOMER_REFUSED' ? ['Keep order', 'Return order', 'STOP']
+    : ['Tomorrow morning', 'Tomorrow evening', 'STOP']
+  const embedded = !!demo
   const bottomRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    if (embedded) return
     fetch(`/api/chat/${token}`)
       .then(r => r.json())
       .then(d => { setState(d.state); setMessages(d.messages || []) })
       .catch(e => setError(e.message))
-  }, [token])
+  }, [token, embedded])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages.length])
+    const panel = bottomRef.current?.parentElement
+    if (panel) panel.scrollTop = panel.scrollHeight
+  }, [messages.length, pending])
 
   async function send(textOverride?: string) {
     const text = (textOverride ?? input).trim()
@@ -33,10 +47,14 @@ export default function ChatPage() {
     setSending(true)
 
     const tmpId = `tmp-${Date.now()}`
-    setMessages(m => [...m, {
+    const outgoing = {
       id: tmpId, sender: 'customer', text,
       created_at: new Date().toISOString(),
-    }])
+    }
+    if (demo) {
+      setPending(outgoing)
+      setError('')
+    } else setMessages(m => [...m, outgoing])
 
     try {
       const resp = await fetch(`/api/chat/${token}/messages`, {
@@ -44,6 +62,10 @@ export default function ChatPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
       })
+      if (demo) {
+        if (!resp.ok) setError('Message could not be verified. Check the timeline before retrying.')
+        return
+      }
       const data = await resp.json()
       const newMsgs: Msg[] = (data.new_replies || []).map((r: string, i: number) => ({
         id: `r-${Date.now()}-${i}`, sender: 'bot', text: r,
@@ -55,6 +77,10 @@ export default function ChatPage() {
     } catch (e: any) {
       setError(e.message)
     } finally {
+      if (demo) {
+        await demo.refresh()
+        setPending(null)
+      }
       setSending(false)
     }
   }
@@ -62,17 +88,17 @@ export default function ChatPage() {
   const isEnded = ['opted_out', 'closed', 'verified'].includes(state)
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-gray-100 to-gray-200 flex items-start justify-center pt-4 pb-4 px-3">
-      <div className="w-full max-w-sm bg-white rounded-3xl shadow-xl flex flex-col overflow-hidden"
-        style={{ height: 'min(680px, 92vh)' }}>
+    <div className="customer h-dvh flex items-center justify-center bg-slate-100">
+      <div className="w-full max-w-md bg-white sm:rounded-3xl shadow-xl h-full sm:h-[min(800px,94dvh)] flex flex-col overflow-hidden"
+        >
 
         {/* Header */}
-        <div className="bg-gradient-to-r from-red-500 to-red-600 px-5 py-4 shrink-0">
+        <div className="bg-teal-900 px-5 py-4 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 bg-white/20 rounded-full flex items-center justify-center text-sm">📦</div>
+            <div className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center text-sm"><Truck className="text-white" size={21}/></div>
             <div>
               <p className="text-white font-semibold text-sm">Delivery Support</p>
-              <p className="text-white/70 text-xs">
+              <p className="text-teal-50 text-xs">
                 {state === 'opted_out' ? 'Opted out' :
                  state === 'verified' ? 'Resolved ✓' :
                  state === 'handed_off' ? 'Connecting to agent…' :
@@ -83,7 +109,7 @@ export default function ChatPage() {
         </div>
 
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 bg-gray-50">
+        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 chat-paper">
           {messages.length === 0 && (
             <div className="text-center py-8">
               <div className="text-3xl mb-2">👋</div>
@@ -97,14 +123,18 @@ export default function ChatPage() {
               <div key={m.id} className={`flex ${isCust ? 'justify-end' : 'justify-start'}`}>
                 <div className={`max-w-[82%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
                   isCust
-                    ? 'bg-red-500 text-white rounded-br-sm'
+                    ? 'bg-[#dcf8ce] shadow-sm text-slate-900 rounded-br-sm'
                     : 'bg-white border border-gray-200 text-gray-800 rounded-bl-sm shadow-sm'
                 }`}>
                   {m.text}
+                  <time className="block text-right text-[11px] text-slate-600 mt-1">{new Date(m.created_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}</time>
                 </div>
               </div>
             )
           })}
+          {pending && messages[messages.length - 1]?.text !== pending.text && (
+            <p className="ml-auto w-fit bg-[#dcf8ce] rounded-xl p-3 text-sm">{pending.text}</p>
+          )}
           {sending && (
             <div className="flex justify-start">
               <div className="bg-white border border-gray-200 shadow-sm px-4 py-2.5 rounded-2xl rounded-bl-sm">
@@ -121,12 +151,12 @@ export default function ChatPage() {
 
         {/* Quick replies */}
         {!isEnded && (
-          <div className="px-4 py-2 flex gap-2 overflow-x-auto shrink-0 bg-white border-t border-gray-100">
-            {QUICK_REPLIES.map(r => (
+          <div className="px-4 py-2 flex gap-2 flex-wrap shrink-0 bg-white border-t border-gray-100">
+            {quickReplies.map(r => (
               <button
-                key={r}
+                key={r} disabled={!!demo && (sending || demo.stale)}
                 onClick={() => send(r)}
-                className="text-xs border border-gray-200 rounded-full px-3 py-1.5 text-gray-600 hover:border-red-400 hover:text-red-500 whitespace-nowrap transition-colors shrink-0"
+                className="text-sm border border-teal-200 rounded-full px-3 py-2 text-teal-800 hover:bg-teal-50 whitespace-nowrap transition-colors shrink-0"
               >
                 {r}
               </button>
@@ -143,13 +173,13 @@ export default function ChatPage() {
                 onChange={e => setInput(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && !e.shiftKey && send()}
                 placeholder="Type a message…"
-                className="flex-1 border border-gray-200 rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-red-300 resize-none"
-                disabled={sending}
+                className="flex-1 border border-gray-200 rounded-2xl px-4 py-2.5 min-w-0 text-base focus:outline-none focus:ring-2 focus:ring-teal-300 resize-none"
+                disabled={sending || demo?.stale}
               />
               <button
-                onClick={() => send()}
-                disabled={sending || !input.trim()}
-                className="bg-red-500 hover:bg-red-600 disabled:opacity-40 text-white p-2.5 rounded-2xl flex items-center justify-center transition-colors"
+                aria-label="Send message" onClick={() => send()}
+                disabled={sending || demo?.stale || !input.trim()}
+                className="bg-teal-800 hover:bg-teal-900 disabled:opacity-40 text-white p-2.5 rounded-2xl flex items-center justify-center transition-colors"
               >
                 <Send size={16} />
               </button>
@@ -161,7 +191,7 @@ export default function ChatPage() {
             {state === 'opted_out'
               ? 'You have opted out. No further messages will be sent.'
               : state === 'verified'
-              ? '✅ Your delivery has been updated. The courier will be with you soon.'
+              ? 'Your delivery details have been updated.'
               : 'This conversation has ended.'}
           </div>
         )}

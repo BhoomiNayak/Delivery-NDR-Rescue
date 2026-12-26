@@ -1,4 +1,5 @@
 import { useState, FormEvent } from 'react'
+import { PackageCheck } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../features/auth/AuthContext'
 
@@ -25,26 +26,27 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100">
-      <div className="bg-white p-8 rounded-xl shadow-sm w-full max-w-sm border border-gray-200">
+    <div className="login min-h-dvh flex items-center justify-center p-5">
+      <div className="bg-white p-8 sm:p-11 rounded-2xl shadow-xl w-full max-w-md">
         <div className="mb-6">
-          <h1 className="text-xl font-bold text-gray-900">NDR Rescue</h1>
-          <p className="text-sm text-gray-500 mt-0.5">Delivery desk sign in</p>
+          <div className="flex items-center gap-2 font-bold mb-8"><PackageCheck className="bg-red-600 rounded-xl text-white p-2" size={40}/>NDR Rescue</div>
+          <h1 className="text-3xl font-semibold tracking-tight">Sign in to your desk</h1>
+          <p className="text-sm text-gray-500 mt-0.5">Manage failed deliveries and customer replies.</p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+            <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="email">Email</label>
             <input
-              type="email" value={email}
+              id="email" autoComplete="username" type="email" value={email}
               onChange={e => setEmail(e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-400 focus:border-transparent"
               required
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+            <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="password">Password</label>
             <input
-              type="password" value={password}
+              id="password" autoComplete="current-password" type="password" value={password}
               onChange={e => setPassword(e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-400 focus:border-transparent"
               required
@@ -60,9 +62,6 @@ export default function LoginPage() {
             {loading ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
-        <p className="text-xs text-gray-400 mt-5 text-center">
-          Default: admin@ndrrescue.com / NDRAdmin2025!
-        </p>
       </div>
     </div>
   )

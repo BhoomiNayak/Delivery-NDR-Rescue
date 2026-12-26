@@ -43,7 +43,7 @@ export default function BrandsPage() {
   }
 
   return (
-    <div className="p-6 max-w-3xl">
+    <div className="p-6 max-w-5xl brands">
       <h1 className="text-lg font-semibold text-gray-900 mb-1">Brand settings</h1>
       <p className="text-sm text-gray-500 mb-5">
         Brands can narrow supported actions and languages — they can never loosen global safety rules.

@@ -56,7 +56,7 @@ export default function HealthPage() {
   }
 
   return (
-    <div className="p-6 max-w-xl">
+    <div className="p-6 max-w-4xl health">
       <div className="flex items-center justify-between mb-5">
         <h1 className="text-lg font-semibold text-gray-900">System Health</h1>
         <button onClick={load} className="flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-700">
@@ -110,7 +110,8 @@ export default function HealthPage() {
 
       {/* Integration queue health */}
       {!loading && health && (
-        <div className="bg-white border border-gray-200 rounded-xl px-5 mb-4">
+        <div className="bg-white border border-gray-200 rounded-xl px-5 mb-4 pt-5">
+          <h2 className="font-semibold mb-2">Synchronization queue</h2>
           <HealthRow label="Pending TMS writes" value={health.pending_tms_writes} warn />
           <HealthRow label="Failed TMS writes" value={health.failed_tms_writes} warn />
           <HealthRow label="Pending opt-out syncs" value={health.pending_opt_out_syncs} warn />
@@ -119,10 +120,10 @@ export default function HealthPage() {
 
       {/* Manual ingest */}
       <div className="bg-white border border-gray-200 rounded-xl p-5">
-        <h2 className="text-sm font-semibold text-gray-700 mb-3">Manual Controls</h2>
+        <h2 className="text-sm font-semibold text-gray-700 mb-3">Manual import</h2>
         <button
           onClick={handleIngest} disabled={ingesting}
-          className="w-full bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-sm font-medium py-2 rounded-lg"
+          className="px-5 bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-sm font-medium py-2 rounded-lg"
         >
           {ingesting ? 'Importing…' : 'Import NDRs from TMS'}
         </button>

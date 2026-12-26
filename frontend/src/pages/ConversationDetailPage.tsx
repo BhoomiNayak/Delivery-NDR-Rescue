@@ -1,8 +1,9 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
-import { useParams, Link } from 'react-router-dom'
-import { ArrowLeft, User, Bot, ExternalLink } from 'lucide-react'
+import { useParams, Link, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, User, Bot, ExternalLink, RefreshCw } from 'lucide-react'
 import { opsApi, ConvDetail, Message, TimelineEvent } from '../services/api'
 import StatusBadge from '../components/StatusBadge'
+import DemoPage from './DemoPage'
 import Spinner from '../components/Spinner'
 
 function MsgBubble({ msg }: { msg: Message }) {
@@ -26,11 +27,11 @@ function MsgBubble({ msg }: { msg: Message }) {
         isCustomer
           ? 'bg-white border border-gray-200 text-gray-800 rounded-tl-sm'
           : isHuman
-          ? 'bg-indigo-500 text-white rounded-tr-sm'
-          : 'bg-red-500 text-white rounded-tr-sm'
+          ? 'bg-teal-50 border border-teal-100 text-slate-900 rounded-tr-sm'
+          : 'bg-blue-50 border border-blue-100 text-slate-900 rounded-tr-sm'
       }`}>
         <p className="whitespace-pre-wrap">{msg.text}</p>
-        <p className={`text-xs mt-1 ${isCustomer ? 'text-gray-400' : 'text-white/60'}`}>
+        <p className="text-xs mt-2 text-slate-600 capitalize">
           {msg.sender} · {new Date(msg.created_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}
         </p>
       </div>
@@ -39,6 +40,12 @@ function MsgBubble({ msg }: { msg: Message }) {
 }
 
 export default function ConversationDetailPage() {
+  const { id } = useParams<{ id: string }>()
+  const [query] = useSearchParams()
+  return query.get('demo') === '1' && id ? <DemoPage key={id} id={id}/> : <DeskThread key={id}/>
+}
+
+function DeskThread() {
   const { id } = useParams<{ id: string }>()
   const [conv, setConv] = useState<ConvDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -106,20 +113,20 @@ export default function ConversationDetailPage() {
   const isTerminal = ['opted_out', 'closed'].includes(conv.state)
 
   return (
-    <div className="flex h-screen">
+    <div className="thread flex h-full">
       {/* Chat panel */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top bar */}
-        <div className="flex items-center gap-3 px-5 py-3 border-b border-gray-200 bg-white shrink-0">
-          <Link to="/conversations" className="text-gray-400 hover:text-gray-600">
+        <div className="flex flex-wrap items-center gap-3 px-5 py-3 border-b border-gray-200 bg-white shrink-0">
+          <Link aria-label="Back to conversations" to="/conversations" className="text-gray-400 hover:text-gray-600">
             <ArrowLeft size={16} />
           </Link>
           <div className="font-mono text-sm font-medium text-gray-800">{conv.awb}</div>
           <StatusBadge label={conv.state} />
           <span className="text-xs text-gray-400 uppercase">{conv.language}</span>
 
-          <div className="ml-auto flex items-center gap-2">
-            {/* Customer link */}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Link to="?demo=1" className="text-sm font-semibold text-blue-800">Live demo</Link>
             <a
               href={conv.customer_link}
               target="_blank"
@@ -132,7 +139,7 @@ export default function ConversationDetailPage() {
             {!isTerminal && !isHuman && (
               <button
                 onClick={handleTakeover}
-                className="flex items-center gap-1.5 text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1.5 rounded-lg"
+                className="flex items-center gap-1.5 text-xs bg-red-500 text-white hover:bg-red-600 px-3 py-1.5 rounded-lg"
               >
                 <User size={12} /> Take over
               </button>
@@ -145,7 +152,7 @@ export default function ConversationDetailPage() {
                 <Bot size={12} /> Release to bot
               </button>
             )}
-            <button onClick={load} className="text-xs text-gray-400 hover:text-gray-600 px-2 py-1.5">↻</button>
+            <button aria-label="Refresh conversation" onClick={load} className="text-xs text-gray-400 hover:text-gray-600 px-2 py-1.5"><RefreshCw size={16}/></button>
           </div>
         </div>
 
@@ -181,7 +188,7 @@ export default function ConversationDetailPage() {
           </div>
         ) : !isHuman && !isTerminal ? (
           <div className="px-5 py-2.5 border-t border-gray-200 bg-white text-xs text-gray-400 text-center shrink-0">
-            🤖 Bot is managing this conversation — click "Take over" to reply
+            <Bot size={18} className="inline mr-2"/>Bot is managing this chat. Select “Take over” to reply.
           </div>
         ) : (
           <div className="px-5 py-2.5 border-t border-gray-200 bg-gray-50 text-xs text-gray-400 text-center shrink-0">
@@ -191,7 +198,7 @@ export default function ConversationDetailPage() {
       </div>
 
       {/* Sidebar */}
-      <aside className="w-72 border-l border-gray-200 bg-white overflow-y-auto shrink-0">
+      <aside className="w-80 border-l border-gray-200 bg-white overflow-y-auto shrink-0">
         <div className="p-5 space-y-5">
           {/* Shipment */}
           <section>
@@ -228,7 +235,7 @@ export default function ConversationDetailPage() {
           {/* NDR */}
           {conv.ndr && (
             <section>
-              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">NDR</h3>
+              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Delivery attempt</h3>
               <dl className="space-y-2 text-sm">
                 <Row label="ID" value={<span className="font-mono text-xs">{conv.ndr.ndr_id}</span>} />
                 <Row label="Reason" value={conv.ndr.reason_code?.replace(/_/g,' ')} />
@@ -247,7 +254,7 @@ export default function ConversationDetailPage() {
           {/* Proposal */}
           {conv.proposal && (
             <section>
-              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Proposal</h3>
+              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Proposed action</h3>
               <dl className="space-y-2 text-sm">
                 <Row label="Action" value={conv.proposal.action_type.replace(/_/g,' ')} />
                 <Row label="Status" value={<StatusBadge label={conv.proposal.status} />} />
@@ -266,7 +273,7 @@ export default function ConversationDetailPage() {
             {timeline.length === 0 ? (
               <p className="text-xs text-gray-400">No events recorded yet.</p>
             ) : (
-              <ol className="space-y-2">
+              <ol className="events">
                 {timeline.map(e => (
                   <li key={e.id} className="text-xs">
                     <span className="text-gray-400 tabular-nums">
@@ -277,9 +284,12 @@ export default function ConversationDetailPage() {
                     </span>{' '}
                     <span className="text-gray-400">· {e.actor}</span>
                     {e.details && Object.keys(e.details).length > 0 && (
-                      <span className="text-gray-400">
-                        {' '}({Object.entries(e.details).map(([k, v]) => `${k}=${String(v)}`).join(', ')})
-                      </span>
+                      <details className="mt-1 text-slate-600">
+                        <summary className="cursor-pointer">Event details</summary>
+                        {Object.entries(e.details).map(([k, v]) => (
+                          <Row key={k} label={k.replace(/_/g, ' ')} value={String(v)} />
+                        ))}
+                      </details>
                     )}
                   </li>
                 ))}
