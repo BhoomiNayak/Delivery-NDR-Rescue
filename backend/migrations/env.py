@@ -23,9 +23,12 @@ target_metadata = Base.metadata
 
 # Override with DATABASE_URL env var if set
 url = os.environ.get("DATABASE_URL", config.get_main_option("sqlalchemy.url"))
-# asyncpg driver for async engine
-if url and url.startswith("postgresql://"):
-    url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+# Normalize to asyncpg driver: Railway (and other hosts) supply postgresql://
+# or postgres:// which SQLAlchemy maps to the synchronous psycopg2 driver.
+for plain in ("postgres://", "postgresql://"):
+    if url and url.startswith(plain):
+        url = "postgresql+asyncpg://" + url[len(plain):]
+        break
 config.set_main_option("sqlalchemy.url", url)
 
 

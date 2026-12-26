@@ -1,6 +1,24 @@
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from .config import get_settings
 
+
+def normalize_async_db_url(url: str) -> str:
+    """Return a URL that SQLAlchemy's asyncpg dialect will accept.
+
+    Railway (and many other hosts) provide a plain ``postgresql://`` or
+    ``postgres://`` connection string.  SQLAlchemy maps those to the
+    synchronous psycopg2 driver, which is not installed and not wanted.
+    This function rewrites those prefixes to ``postgresql+asyncpg://`` so
+    the async engine always receives the correct driver specifier.
+
+    Already-correct ``postgresql+asyncpg://`` URLs are returned unchanged.
+    """
+    for plain in ("postgres://", "postgresql://"):
+        if url.startswith(plain):
+            return "postgresql+asyncpg://" + url[len(plain):]
+    return url
+
+
 _engine = None
 _session_factory = None
 
@@ -10,7 +28,7 @@ def get_engine():
     if _engine is None:
         settings = get_settings()
         _engine = create_async_engine(
-            settings.database_url,
+            normalize_async_db_url(settings.database_url),
             echo=False,
             pool_pre_ping=True,
             pool_size=10,
