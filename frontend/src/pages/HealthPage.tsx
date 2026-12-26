@@ -46,7 +46,7 @@ export default function HealthPage() {
     setIngestError('')
     try {
       const r = await opsApi.triggerIngest()
-      setIngestMsg(`Imported ${r.new} new NDRs, ${r.updated} updated, across ${r.pages} pages.`)
+      setIngestMsg((r as any).message ?? `Imported ${(r as any).new ?? 0} new NDRs across ${(r as any).pages ?? 0} pages.`)
       load()
     } catch (e: any) {
       setIngestError(e.message || 'Unknown error')

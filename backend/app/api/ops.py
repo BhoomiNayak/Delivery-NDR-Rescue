@@ -400,36 +400,39 @@ async def trigger_ingest(
     tenant = result.scalar_one_or_none()
     if not tenant or not tenant.tms_key_encrypted:
         raise HTTPException(status_code=400, detail="No TMS key configured for this tenant")
+
     from ..workers.ingestion import ingest_ndrs
     from ..workers.polling import _create_outreach
     from ..integrations.tms.client import TMSError, BudgetExceeded
-    try:
-        summary = await ingest_ndrs(db, user.tenant_id, tenant.tms_key_encrypted)
-        # Create conversations for all pending NDRs in batches of 50
-        rounds = 0
-        while rounds < 100:  # safety cap: 100 × 50 = 5000 NDRs max
-            from ..models import NDREvent as _NDR
-            pending = await db.scalar(
-                select(func.count()).select_from(_NDR).where(
-                    _NDR.tenant_id == user.tenant_id,
-                    _NDR.outreach_status == "pending",
-                )
-            )
-            if not pending:
-                break
-            await _create_outreach(db, tenant)
-            rounds += 1
-    except TMSError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"TMS error {exc.status}: {exc.body[:300]}",
-        )
-    except BudgetExceeded as exc:
-        raise HTTPException(status_code=429, detail=str(exc))
-    except Exception as exc:
-        logger.exception("Ingest failed for tenant %s", user.tenant_id)
-        raise HTTPException(status_code=502, detail=f"Ingest failed: {exc}")
-    return summary
+    import asyncio
+
+    async def _run():
+        from ..database import get_session_factory
+        factory = get_session_factory()
+        async with factory() as bg_db:
+            try:
+                await ingest_ndrs(bg_db, tenant.id, tenant.tms_key_encrypted)
+                rounds = 0
+                while rounds < 100:
+                    from ..models import NDREvent as _NDR
+                    pending = await bg_db.scalar(
+                        select(func.count()).select_from(_NDR).where(
+                            _NDR.tenant_id == tenant.id,
+                            _NDR.outreach_status == "pending",
+                        )
+                    )
+                    if not pending:
+                        break
+                    t_result = await bg_db.execute(select(Tenant).where(Tenant.id == tenant.id))
+                    t = t_result.scalar_one()
+                    await _create_outreach(bg_db, t)
+                    rounds += 1
+                logger.info("Background ingest+outreach complete for tenant %s", tenant.id)
+            except Exception as exc:
+                logger.exception("Background ingest failed for tenant %s: %s", tenant.id, exc)
+
+    asyncio.create_task(_run())
+    return {"status": "started", "message": "Ingest running in background — refresh conversations in ~30 seconds"}
 
 
 @router.get("/health/tms")
