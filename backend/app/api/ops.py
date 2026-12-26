@@ -401,8 +401,50 @@ async def trigger_ingest(
     if not tenant or not tenant.tms_key_encrypted:
         raise HTTPException(status_code=400, detail="No TMS key configured for this tenant")
     from ..workers.ingestion import ingest_ndrs
-    summary = await ingest_ndrs(db, user.tenant_id, tenant.tms_key_encrypted)
+    from ..integrations.tms.client import TMSError, BudgetExceeded
+    try:
+        summary = await ingest_ndrs(db, user.tenant_id, tenant.tms_key_encrypted)
+    except TMSError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"TMS error {exc.status}: {exc.body[:300]}",
+        )
+    except BudgetExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Ingest failed for tenant %s", user.tenant_id)
+        raise HTTPException(status_code=502, detail=f"Ingest failed: {exc}")
     return summary
+
+
+@router.get("/health/tms")
+async def tms_health(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Probe the TMS with the tenant's stored key and return connectivity status."""
+    result = await db.execute(
+        select(Tenant).where(Tenant.id == user.tenant_id)
+    )
+    tenant = result.scalar_one_or_none()
+    if not tenant or not tenant.tms_key_encrypted:
+        return {"ok": False, "error": "No TMS key configured for this tenant"}
+
+    from ..integrations.tms.client import tms_request, TMSError, BudgetExceeded
+    try:
+        data = await tms_request(db, "GET", "/v1/ndr?status=open&page=1&per_page=1",
+                                 tenant.tms_key_encrypted)
+        total = data.get("total") or data.get("count") or len(data.get("data", []))
+        return {"ok": True, "tms_key_prefix": tenant.tms_key_encrypted[:8] + "…",
+                "sample_total": total}
+    except TMSError as exc:
+        return {"ok": False, "tms_status": exc.status,
+                "tms_key_prefix": tenant.tms_key_encrypted[:8] + "…",
+                "error": exc.body[:300]}
+    except BudgetExceeded as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 # ── Integration health ────────────────────────────────────────────────────────

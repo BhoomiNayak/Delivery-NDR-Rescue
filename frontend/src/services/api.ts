@@ -172,6 +172,9 @@ export const opsApi = {
   integrationHealth: () =>
     apiFetch<IntegrationHealth>('/ops/health/integration'),
 
+  tmsHealth: () =>
+    apiFetch<{ ok: boolean; tms_key_prefix?: string; sample_total?: number; tms_status?: number; error?: string }>('/ops/health/tms'),
+
   timeline: (id: string) =>
     apiFetch<TimelineEvent[]>(`/ops/conversations/${id}/timeline`),
 
