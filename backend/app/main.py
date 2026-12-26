@@ -28,18 +28,32 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-async def _seed_admin_if_empty(settings):
-    """Create the default admin user and tenant on first startup."""
+async def _ensure_admin(settings):
+    """Ensure the admin user exists and matches the configured credentials.
+
+    - If the users table is empty: create a tenant and admin from settings.
+    - If an admin already exists AND ADMIN_PASSWORD is set: update email +
+      password to match the current env vars on every startup.  This means
+      setting ADMIN_EMAIL / ADMIN_PASSWORD in Railway and redeploying is
+      always sufficient to regain access, regardless of what was seeded before.
+    - Never touches tenant, shipment, conversation or customer rows.
+    """
+    admin_password = settings.admin_password
+    admin_email = settings.admin_email
+
+    # Require a password to be configured.
+    if not admin_password:
+        raise RuntimeError(
+            "ADMIN_PASSWORD environment variable is required. "
+            "Set it in Railway → Variables and redeploy."
+        )
+
     factory = get_session_factory()
     async with factory() as db:
         count = await db.scalar(select(func.count()).select_from(User))
+
         if count == 0:
-            admin_password = settings.admin_password
-            if not admin_password:
-                raise RuntimeError(
-                    "ADMIN_PASSWORD environment variable is required on first startup. "
-                    "Set it to a strong password before deploying."
-                )
+            # First boot: create tenant + admin.
             tenant = Tenant(
                 name="Dellivery",
                 tms_key_encrypted=settings.tms_api_key,
@@ -48,13 +62,34 @@ async def _seed_admin_if_empty(settings):
             await db.flush()
             admin = User(
                 tenant_id=tenant.id,
-                email=settings.admin_email,
+                email=admin_email,
                 hashed_password=hash_password(admin_password),
                 role="admin",
+                is_active=True,
             )
             db.add(admin)
             await db.commit()
-            logger.info("Seeded admin user: %s", settings.admin_email)
+            logger.info("Seeded admin user: %s", admin_email)
+        else:
+            # Subsequent boots: sync the admin credentials to current env vars.
+            result = await db.execute(
+                select(User).where(User.role == "admin").order_by(User.created_at)
+            )
+            admin = result.scalars().first()
+            if admin:
+                changed = []
+                if admin.email != admin_email:
+                    old = admin.email
+                    admin.email = admin_email
+                    changed.append(f"email {old}→{admin_email}")
+                new_hash = hash_password(admin_password)
+                admin.hashed_password = new_hash
+                admin.is_active = True
+                changed.append("password")
+                await db.commit()
+                logger.info("Admin credentials synced on startup (%s)", ", ".join(changed))
+            else:
+                logger.warning("No admin user found and table is not empty — skipping seed")
 
 
 @asynccontextmanager
@@ -62,7 +97,7 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     settings.assert_production_secrets()
     logger.info("NDR Rescue starting up")
-    await _seed_admin_if_empty(settings)
+    await _ensure_admin(settings)
     yield
     logger.info("NDR Rescue shutting down")
 
