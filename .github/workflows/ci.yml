@@ -39,7 +39,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: backend
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
 
       - name: Run migrations
         working-directory: backend
@@ -53,6 +53,8 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_rescue_test
           TMS_API_KEY: fake_key_for_ci
           SECRET_KEY: ci_secret_key_32_plus_bytes_xxxxxx
+          CUSTOMER_LINK_SECRET: ci_customer_link_secret_32bytes_xx
+          ADMIN_PASSWORD: ci_admin_password
           ENABLE_EVAL: "true"
         run: |
           python -c "
@@ -76,6 +78,8 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_rescue_test
           TMS_API_KEY: fake_key_for_ci
           SECRET_KEY: ci_secret_key_32_plus_bytes_xxxxxx
+          CUSTOMER_LINK_SECRET: ci_customer_link_secret_32bytes_xx
+          ADMIN_PASSWORD: ci_admin_password
           ENABLE_EVAL: "true"
         run: pytest tests/ -v --tb=short
 

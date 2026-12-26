@@ -34,6 +34,12 @@ async def _seed_admin_if_empty(settings):
     async with factory() as db:
         count = await db.scalar(select(func.count()).select_from(User))
         if count == 0:
+            admin_password = settings.admin_password
+            if not admin_password:
+                raise RuntimeError(
+                    "ADMIN_PASSWORD environment variable is required on first startup. "
+                    "Set it to a strong password before deploying."
+                )
             tenant = Tenant(
                 name="Dellivery",
                 tms_key_encrypted=settings.tms_api_key,
@@ -42,18 +48,19 @@ async def _seed_admin_if_empty(settings):
             await db.flush()
             admin = User(
                 tenant_id=tenant.id,
-                email="admin@dellivery.in",
-                hashed_password=hash_password("admin1234"),
+                email=settings.admin_email,
+                hashed_password=hash_password(admin_password),
                 role="admin",
             )
             db.add(admin)
             await db.commit()
-            logger.info("Seeded admin: admin@dellivery.in / admin1234")
+            logger.info("Seeded admin user: %s", settings.admin_email)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    settings.assert_production_secrets()
     logger.info("NDR Rescue starting up")
     await _seed_admin_if_empty(settings)
     yield

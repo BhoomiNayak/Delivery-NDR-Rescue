@@ -1,6 +1,11 @@
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
+_PLACEHOLDER_SECRETS = {
+    "CHANGE_ME_in_production_32plusbytes",
+    "CHANGE_ME_customer_link_secret",
+}
+
 
 class Settings(BaseSettings):
     # Database
@@ -30,6 +35,10 @@ class Settings(BaseSettings):
     # Public origin
     public_origin: str = "http://localhost:8000"
 
+    # Admin seed credentials (required on first startup)
+    admin_email: str = "admin@dellivery.in"
+    admin_password: str = ""
+
     # Timing
     reminder_delay_minutes: int = 45
     handoff_delay_minutes: int = 90
@@ -46,6 +55,20 @@ class Settings(BaseSettings):
         env_file = ".env"
         env_file_encoding = "utf-8"
         extra = "ignore"
+
+    def assert_production_secrets(self) -> None:
+        """Raise at startup if placeholder secrets are still in use."""
+        if self.secret_key in _PLACEHOLDER_SECRETS:
+            raise RuntimeError(
+                "SECRET_KEY is set to the placeholder value. "
+                "Generate a real secret before deploying: "
+                "python -c \"import secrets; print(secrets.token_hex(32))\""
+            )
+        if self.customer_link_secret in _PLACEHOLDER_SECRETS:
+            raise RuntimeError(
+                "CUSTOMER_LINK_SECRET is set to the placeholder value. "
+                "Generate a real secret before deploying."
+            )
 
 
 @lru_cache()

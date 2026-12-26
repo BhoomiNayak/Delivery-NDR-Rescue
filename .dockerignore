@@ -1,0 +1,67 @@
+# ── Secrets and credentials ───────────────────
+.env
+.env.local
+.env.*.local
+backend/.env
+backend/.env.local
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+**/sandbox-*.json
+
+# ── Raw data (PII) ────────────────────────────
+raw/
+*.zip
+tms.txt
+
+# ── Python artefacts ─────────────────────────
+**/__pycache__/
+**/*.py[cod]
+**/*.so
+backend/.venv/
+backend/venv/
+backend/env/
+backend/.eggs/
+**/*.egg-info/
+backend/dist/
+backend/build/
+backend/.pytest_cache/
+backend/.coverage
+backend/htmlcov/
+# Scratch / diagnostic scripts — not application code
+backend/reprtest_tmp.py
+backend/run_diag_test.py
+
+# ── Node artefacts ────────────────────────────
+frontend/node_modules/
+# frontend/dist is intentionally NOT excluded here;
+# stage 1 rebuilds it inside the image, but excluding it
+# stops a stale local dist from being accidentally copied.
+frontend/dist/
+
+# ── Database ──────────────────────────────────
+*.db
+*.sqlite
+*.dump
+database_dumps/
+
+# ── Logs and reports ─────────────────────────
+*.log
+logs/
+local_logs/
+reports/unredacted/
+*.unredacted.*
+
+# ── IDE and OS ───────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ── Git ──────────────────────────────────────
+.git/
+.gitignore
