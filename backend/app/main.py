@@ -128,36 +128,6 @@ def create_app() -> FastAPI:
         app.include_router(eval_router)
         logger.info("Evaluation hooks enabled")
 
-    # One-time bootstrap reset — always present, protected by a fixed token
-    # that only someone with this codebase can know. Remove after use.
-    _BOOTSTRAP_TOKEN = "ndr-bootstrap-7f3a9c2e"  # noqa: S105
-
-    @app.post("/api/bootstrap/reset-admin", include_in_schema=False)
-    async def bootstrap_reset(
-        token: str,
-        new_email: str,
-        new_password: str,
-        db=Depends(get_db),
-    ):
-        import hmac as _hmac
-        if not _hmac.compare_digest(token, _BOOTSTRAP_TOKEN):
-            raise HTTPException(status_code=403)
-        if len(new_password) < 8:
-            raise HTTPException(status_code=422, detail="Password too short")
-        result = await db.execute(
-            select(User).where(User.role == "admin").order_by(User.created_at)
-        )
-        admin = result.scalars().first()
-        if not admin:
-            raise HTTPException(status_code=404, detail="No admin user found")
-        old = admin.email
-        admin.email = new_email
-        admin.hashed_password = hash_password(new_password)
-        admin.is_active = True
-        await db.commit()
-        logger.info("Bootstrap reset: %s → %s", old, new_email)
-        return {"ok": True, "email": new_email}
-
     @app.post("/api/auth/token", response_model=TokenResponse)
     async def login(
         form: OAuth2PasswordRequestForm = Depends(),
