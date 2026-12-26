@@ -46,6 +46,49 @@ Multilingual chat that recovers failed COD deliveries. When a courier files an N
 | Customer chat | `/chat/{token}` from any conversation's "Customer view" link | none — unguessable scoped token |
 | Evaluator hooks | `POST /api/eval/conversations` | any sandbox `tms_api_key`; no desk login |
 
+## Resetting the admin password
+
+Use this when the admin account was seeded with unknown credentials (e.g. `ADMIN_EMAIL` / `ADMIN_PASSWORD` were set in Railway but are no longer known).
+
+The script updates the **oldest admin user** in the database — it does not delete, recreate, or touch any tenant, shipment, conversation, or customer data.
+
+### On Railway (one-off command)
+
+Open your Railway service → **Settings → Deploy → Run command**, paste:
+
+```
+NEW_ADMIN_EMAIL=bhoomi.admin@gmail.com NEW_ADMIN_PASSWORD=bhoomi@admin python -m scripts.reset_admin
+```
+
+Or via the Railway CLI:
+
+```bash
+railway run --service <your-service-name> \
+  NEW_ADMIN_EMAIL=bhoomi.admin@gmail.com \
+  NEW_ADMIN_PASSWORD=bhoomi@admin \
+  python -m scripts.reset_admin
+```
+
+The command logs `Admin email updated: old@… → new@…` (or `Admin password reset for: …`) and exits 0 on success. It exits 1 and logs an error if no admin row is found.
+
+### Locally (interactive)
+
+```bash
+cd backend
+python -m scripts.reset_admin
+# prompts: New admin email: ...
+#          New admin password: (hidden)
+#          Confirm password:   (hidden)
+```
+
+Or non-interactively:
+
+```bash
+NEW_ADMIN_EMAIL=you@example.com NEW_ADMIN_PASSWORD=yourpassword python -m scripts.reset_admin
+```
+
+The password is never logged or echoed. Minimum length is 8 characters.
+
 ## Quick start
 
 Requirements: Python 3.11, Node 20, PostgreSQL 16+ (Docker Compose service provided).
