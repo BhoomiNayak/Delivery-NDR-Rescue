@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -10,6 +11,15 @@ _PLACEHOLDER_SECRETS = {
 class Settings(BaseSettings):
     # Database
     database_url: str = "postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_rescue"
+
+    @field_validator("database_url")
+    @classmethod
+    def _use_asyncpg_driver(cls, url: str) -> str:
+        """Railway's Postgres URL names no driver; SQLAlchemy would pick psycopg2."""
+        for prefix in ("postgresql://", "postgres://"):
+            if url.startswith(prefix):
+                return "postgresql+asyncpg://" + url[len(prefix):]
+        return url
 
     # TMS
     tms_base_url: str = "https://d2fx6o52qv8n2b.cloudfront.net"
