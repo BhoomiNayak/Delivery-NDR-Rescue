@@ -5,7 +5,7 @@ import { useAuth } from '../features/auth/AuthContext'
 export default function LoginPage() {
   const { login } = useAuth()
   const navigate = useNavigate()
-  const [email, setEmail] = useState('admin@dellivery.in')
+  const [email, setEmail] = useState('admin@ndrrescue.com')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -61,7 +61,7 @@ export default function LoginPage() {
           </button>
         </form>
         <p className="text-xs text-gray-400 mt-5 text-center">
-          Default: admin@dellivery.in / admin1234
+          Default: admin@ndrrescue.com / NDRAdmin2025!
         </p>
       </div>
     </div>
