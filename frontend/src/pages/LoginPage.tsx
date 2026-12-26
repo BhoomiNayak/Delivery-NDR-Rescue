@@ -62,6 +62,15 @@ export default function LoginPage() {
             {loading ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
+        <section className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm" aria-labelledby="demo-login">
+          <h2 id="demo-login" className="font-semibold text-slate-900">Demo login</h2>
+          <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-slate-600">
+            <dt>Email</dt>
+            <dd className="select-all break-all font-medium text-slate-900">admin@ndrrescue.com</dd>
+            <dt>Password</dt>
+            <dd className="select-all break-all font-mono text-slate-900">NDRAdmin2025!</dd>
+          </dl>
+        </section>
       </div>
     </div>
   )
