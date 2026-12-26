@@ -8,10 +8,11 @@ Multilingual chat that recovers failed COD deliveries. When a courier files an N
 
 | Link | Value |
 |---|---|
-| GitHub repository | `https://github.com/<your-username>/dellivery-ndr-rescue` |
-| Live deployment | `https://<your-app>.up.railway.app` |
-| API docs (live) | `<live-url>/api/docs` |
-| Health (live) | `<live-url>/health` |
+| GitHub repository | `https://github.com/BhoomiNayak/Delivery-NDR-Rescue` |
+| Live backend | `https://delivery-ndr-rescue-production.up.railway.app` |
+| Ops desk (Vercel) | `https://dellivery-ndr-rescue.vercel.app` |
+| API docs (live) | `https://delivery-ndr-rescue-production.up.railway.app/api/docs` |
+| Health (live) | `https://delivery-ndr-rescue-production.up.railway.app/health` |
 
 ---
 
@@ -42,9 +43,9 @@ Multilingual chat that recovers failed COD deliveries. When a courier files an N
 
 | Surface | URL | Credentials |
 |---|---|---|
-| Ops desk | `/` → login | `admin@dellivery.in` / `admin1234` (seeded on first startup) |
-| Customer chat | `/chat/{token}` from any conversation's "Customer view" link | none — unguessable scoped token |
-| Evaluator hooks | `POST /api/eval/conversations` | any sandbox `tms_api_key`; no desk login |
+| Ops desk | `https://dellivery-ndr-rescue.vercel.app` | `admin@ndrrescue.com` / `NDRAdmin2025!` |
+| Customer chat | `/chat/{token}` — copy link from any conversation's detail panel | none — unguessable scoped token per shipment |
+| Evaluator hooks | `POST https://delivery-ndr-rescue-production.up.railway.app/api/eval/conversations` | supply your own sandbox `tms_api_key` in the request body — no desk login needed |
 
 ## Resetting the admin password
 
