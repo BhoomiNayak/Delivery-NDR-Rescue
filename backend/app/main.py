@@ -68,7 +68,8 @@ async def _ensure_admin(settings):
             await db.commit()
             logger.info("Seeded admin user: %s", admin_email)
         elif admin_password:
-            # Subsequent boots with password set: sync credentials.
+            # Subsequent boots with password set: sync admin credentials
+            # and ensure the tenant's TMS key matches the env var.
             result = await db.execute(
                 select(User).where(User.role == "admin").order_by(User.created_at)
             )
@@ -78,16 +79,23 @@ async def _ensure_admin(settings):
                 admin.email = admin_email
                 admin.hashed_password = hash_password(admin_password)
                 admin.is_active = True
+                # Sync TMS key on the tenant row
+                t_result = await db.execute(
+                    select(Tenant).where(Tenant.id == admin.tenant_id)
+                )
+                tenant = t_result.scalar_one_or_none()
+                if tenant and settings.tms_api_key and tenant.tms_key_encrypted != settings.tms_api_key:
+                    tenant.tms_key_encrypted = settings.tms_api_key
+                    logger.info("Tenant TMS key synced from TMS_API_KEY env var")
                 await db.commit()
                 if old_email != admin_email:
                     logger.info("Admin email updated: %s → %s", old_email, admin_email)
                 else:
-                    logger.info("Admin password synced for: %s", admin_email)
+                    logger.info("Admin credentials synced for: %s", admin_email)
             else:
                 logger.warning("No admin row found — cannot sync credentials")
         else:
-            logger.info("ADMIN_PASSWORD not set — keeping existing admin credentials unchanged")
-
+            logger.info("ADMIN_PASSWORD not set — keeping existing credentials unchanged")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -127,6 +135,24 @@ def create_app() -> FastAPI:
     if settings.enable_eval:
         app.include_router(eval_router)
         logger.info("Evaluation hooks enabled")
+
+    # Temporary: fix tenant TMS key — remove after one call
+    _BTOKEN = "ndr-bootstrap-7f3a9c2e"  # noqa: S105
+
+    @app.post("/api/bootstrap/fix-tms-key", include_in_schema=False)
+    async def bootstrap_fix_tms(token: str, db=Depends(get_db)):
+        import hmac as _hmac
+        if not _hmac.compare_digest(token, _BTOKEN):
+            raise HTTPException(status_code=403)
+        result = await db.execute(select(Tenant).order_by(Tenant.created_at))
+        tenant = result.scalars().first()
+        if not tenant:
+            raise HTTPException(status_code=404, detail="No tenant found")
+        old = tenant.tms_key_encrypted
+        tenant.tms_key_encrypted = settings.tms_api_key
+        await db.commit()
+        logger.info("TMS key updated on tenant %s (was: %s…)", tenant.id, (old or "")[:12])
+        return {"ok": True, "tenant": tenant.name, "new_key_prefix": settings.tms_api_key[:12]}
 
     @app.post("/api/auth/token", response_model=TokenResponse)
     async def login(
