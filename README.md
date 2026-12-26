@@ -10,7 +10,7 @@ Multilingual chat that recovers failed COD deliveries. When a courier files an N
 |---|---|
 | GitHub repository | `https://github.com/BhoomiNayak/Delivery-NDR-Rescue` |
 | Live backend | `https://delivery-ndr-rescue-production.up.railway.app` |
-| Ops desk (Vercel) | `https://dellivery-ndr-rescue.vercel.app` |
+| Ops desk (Vercel) | `https://delivery-ndr-rescue-seven.vercel.app` |
 | API docs (live) | `https://delivery-ndr-rescue-production.up.railway.app/api/docs` |
 | Health (live) | `https://delivery-ndr-rescue-production.up.railway.app/health` |
 
@@ -43,7 +43,7 @@ Multilingual chat that recovers failed COD deliveries. When a courier files an N
 
 | Surface | URL | Credentials |
 |---|---|---|
-| Ops desk | `https://dellivery-ndr-rescue.vercel.app` | `admin@ndrrescue.com` / `NDRAdmin2025!` |
+| Ops desk | `https://delivery-ndr-rescue-seven.vercel.app` | `admin@ndrrescue.com` / `NDRAdmin2025!` |
 | Customer chat | `/chat/{token}` — copy link from any conversation's detail panel | none — unguessable scoped token per shipment |
 | Evaluator hooks | `POST https://delivery-ndr-rescue-production.up.railway.app/api/eval/conversations` | supply your own sandbox `tms_api_key` in the request body — no desk login needed |
 
