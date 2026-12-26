@@ -97,12 +97,42 @@ async def _ensure_admin(settings):
         else:
             logger.info("ADMIN_PASSWORD not set — keeping existing credentials unchanged")
 
+async def _create_pending_conversations():
+    """On startup, create outreach conversations for any NDRs still pending.
+
+    This runs every boot so conversations are created even if the polling
+    worker is not deployed as a separate process.
+    """
+    from .workers.polling import _create_outreach
+    from .models import NDREvent as _NDR
+    factory = get_session_factory()
+    async with factory() as db:
+        rounds = 0
+        while rounds < 100:
+            pending = await db.scalar(
+                select(func.count()).select_from(_NDR).where(
+                    _NDR.outreach_status == "pending"
+                )
+            )
+            if not pending:
+                break
+            result = await db.execute(select(Tenant).order_by(Tenant.created_at))
+            tenant = result.scalars().first()
+            if not tenant:
+                break
+            await _create_outreach(db, tenant)
+            rounds += 1
+        if rounds:
+            logger.info("Created conversations for pending NDRs (%d rounds)", rounds)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     settings.assert_production_secrets()
     logger.info("NDR Rescue starting up")
     await _ensure_admin(settings)
+    await _create_pending_conversations()
     yield
     logger.info("NDR Rescue shutting down")
 
@@ -135,41 +165,6 @@ def create_app() -> FastAPI:
     if settings.enable_eval:
         app.include_router(eval_router)
         logger.info("Evaluation hooks enabled")
-
-    # Temporary: create conversations for all pending NDRs — remove after one call
-    _BTOKEN = "ndr-bootstrap-7f3a9c2e"  # noqa: S105
-
-    @app.post("/api/bootstrap/create-conversations", include_in_schema=False)
-    async def bootstrap_create_convs(token: str, db=Depends(get_db)):
-        import hmac as _hmac
-        if not _hmac.compare_digest(token, _BTOKEN):
-            raise HTTPException(status_code=403)
-        from ..workers.polling import _create_outreach
-        from ..models import NDREvent as _NDR
-        total_created = 0
-        rounds = 0
-        while rounds < 100:
-            pending = await db.scalar(
-                select(func.count()).select_from(_NDR).where(
-                    _NDR.outreach_status == "pending"
-                )
-            )
-            if not pending:
-                break
-            result = await db.execute(select(Tenant).order_by(Tenant.created_at))
-            tenant = result.scalars().first()
-            if not tenant:
-                break
-            before = await db.scalar(select(func.count()).select_from(
-                __import__('app.models', fromlist=['Conversation']).Conversation
-            ))
-            await _create_outreach(db, tenant)
-            after = await db.scalar(select(func.count()).select_from(
-                __import__('app.models', fromlist=['Conversation']).Conversation
-            ))
-            total_created += (after - before)
-            rounds += 1
-        return {"ok": True, "conversations_created": total_created, "rounds": rounds}
 
     @app.post("/api/auth/token", response_model=TokenResponse)
     async def login(
