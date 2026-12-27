@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from ..config import get_settings
 from .schemas import ModelOutput
+from .local import positive, language
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,10 @@ async def classify_intent(
     Classify intent using Gemini. Returns None on any failure.
     The caller must not pass raw PII — only redacted text.
     """
+    if positive(redacted_text):
+        prior = conversation_context.rsplit("language: ", 1)[-1]
+        lang = language(redacted_text, prior if prior in ("en","hi","ta","hinglish") else "en")
+        return ModelOutput(intent="confirm", language=lang, confirmed=True)
     settings = get_settings()
     if not settings.model_api_key:
         logger.warning("MODEL_API_KEY not set; skipping LLM call")
@@ -90,7 +95,7 @@ async def classify_intent(
         model = _build_gemini_client()
         # google-generativeai sync API — run in thread to avoid blocking event loop
         loop = asyncio.get_event_loop()
-        response = await loop.run_in_executor(None, model.generate_content, prompt)
+        response = await loop.run_in_executor(None, lambda: model.generate_content(prompt, request_options={"timeout": 12, "retry": None}))
 
         raw = response.text.strip()
         # Strip markdown fences if the model adds them despite mime type
@@ -119,7 +124,7 @@ async def classify_intent(
         return output
 
     except (ValidationError, json.JSONDecodeError) as exc:
-        logger.warning("Gemini output invalid: %s", exc)
+        logger.warning("Gemini output invalid: %s", type(exc).__name__)
         return None
     except Exception as exc:
         logger.error("Gemini call failed: %s", type(exc).__name__)

@@ -187,6 +187,23 @@ Last full local run: **65 passed** — orchestrator state machine (STOP ack-once
 
 ## Evaluation harness
 
+### Isolated regression replay
+
+[Measured results](evaluation/replay-report.md) · [Case-level evidence](evaluation/replay-report.json)
+
+All 300 supplied conversations matched the expected action and required fields in the isolated replay. This includes 97 date and slot checks, 55 street, landmark and PIN checks and 11 invalid PIN corrections. The examples informed development. This is a regression score on the supplied set, not a claim about unseen customers.
+
+Run from the repository root with the backend test environment active and the pilot data under raw/.
+
+```sh
+python evaluation/replay.py
+python evaluation/summarize.py
+```
+
+The replay uses SQLite, a Monday reference date and simulated TMS responses. Local intent rules covered these examples with zero external model calls. A separate synthetic Gemini smoke test returned a reschedule intent. The backend test suite passed 90 tests.
+
+### Live sandbox runner
+
 ```bash
 cd backend
 python -m evaluation.runner --data ../raw/sample_conversations.jsonl \
@@ -214,13 +231,13 @@ Provisions a fresh sandbox NDR per case (reason/language from the sample, synthe
 
 - Planning documents (`AGENTS.md`, `ARCHITECTURE.md`) predate implementation and were AI-assisted.
 - Code in this repository (backend, frontend, migrations, evaluation harness, docs) was generated with AI assistance under human direction, then executed and iterated against the live sandbox and Postgres.
-- Human-directed verification actually performed: migrations applied; 1,400 live NDRs ingested with replay deduplication confirmed; evaluator hooks exercised with a real sandbox key (duplicate-start reuse, fresh-conversation greeting, STOP ack-once); Gemini invocation observed with safe fallback on an invalid key; brand list/patch, timeline and analytics endpoints smoke-tested; 34 automated tests passing.
-- Runtime model use: Gemini 3.5 Flash Lite classifies intent on PII-redacted text only; every safety decision lives in code.
+- Human-directed verification actually performed: migrations applied; 1,400 live NDRs ingested with replay deduplication confirmed; evaluator hooks exercised with a real sandbox key (duplicate-start reuse, fresh-conversation greeting, STOP ack-once); Gemini invocation observed with safe fallback on an invalid key; brand list/patch, timeline and analytics endpoints smoke-tested; 34 automated tests passing at that stage.
+- Runtime model use: Local rules handle explicit delivery requests and confirmations. Gemini 3.5 Flash Lite classifies remaining intent on PII-redacted text only; every safety decision lives in code.
 
 ## Known limitations
 
 - Verified rescue % (deliveries after intervention) needs downstream courier evidence — reported as unavailable rather than estimated.
-- Sandbox NDR-creation endpoint was failing (external) when last checked; the eval replay depends on it and remains pending.
+- Sandbox NDR-creation endpoint was failing (external) when last checked; the separate live sandbox replay depends on it and remains pending.
 - STOP interpretation (single ack, never resume) still awaits operations sign-off.
-- Live accuracy of intent classification should be monitored in production; the replay suite uses the sandbox TMS.
+- Live accuracy of intent classification should be monitored in production; the isolated replay uses simulated TMS responses.
 - Voice outreach and production WhatsApp are explicitly out of pilot scope.

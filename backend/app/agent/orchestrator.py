@@ -5,6 +5,8 @@ All decision logic stays in code. The model only classifies intent.
 """
 from __future__ import annotations
 import logging
+import re
+from . import local
 import uuid
 from datetime import datetime, timezone
 
@@ -71,21 +73,6 @@ def _is_terminal(conv: Conversation) -> bool:
     return conv.state in TERMINAL_STATES
 
 
-# Fix B: build a short context string from the last N bot messages so the LLM
-# can correctly classify bare confirmations ("yes", "haan") and corrections.
-async def _build_context(db: AsyncSession, conversation_id: str, limit: int = 3) -> str:
-    result = await db.execute(
-        select(Message)
-        .where(Message.conversation_id == conversation_id, Message.sender == "bot")
-        .order_by(Message.seq.desc())
-        .limit(limit)
-    )
-    msgs = list(reversed(result.scalars().all()))
-    if not msgs:
-        return ""
-    return "Recent bot messages:\n" + "\n".join(f"- {m.text_enc}" for m in msgs)
-
-
 # ── Main entry point ──────────────────────────────────────────────────────────
 
 async def process_turn(
@@ -102,7 +89,7 @@ async def process_turn(
     lang = _get_lang(conversation)
 
     # 1. Terminal state check
-    if _is_terminal(conversation):
+    if _is_terminal(conversation) and not local.opt_out(customer_text):
         return []
 
     # 2. Load NDR and shipment for context
@@ -110,7 +97,7 @@ async def process_turn(
     shipment = await db.get(Shipment, ndr.shipment_id) if ndr else None
 
     # 3. STOP check (before anything else)
-    if _is_stop(customer_text):
+    if local.opt_out(customer_text):
         return await _handle_stop(db, conversation, shipment, lang, tms_api_key)
 
     # 4. Human-owned: store message, do not reply
@@ -121,10 +108,25 @@ async def process_turn(
 
     # 5. Redact and classify
     rmap = RedactionMap()
-    redacted, rmap = redact_text(customer_text, rmap)
-    # Fix B: pass recent bot messages so the LLM can resolve bare confirmations
-    context = await _build_context(db, conversation.id)
-    model_output = await classify_intent(redacted, conversation_context=context)
+    detected = local.language(customer_text, lang)
+    model_output = local.explicit(customer_text, detected)
+    if model_output is None and (local.PIN.search(customer_text) or local.HOUSE.search(customer_text)
+            or re.search(r"address|landmark|पता|முகவரி|street|road|apartment|pincode|\b(?:flat|avenue|lane|colony|sector|nagar|building)\b", customer_text, re.I)):
+        previous = await db.scalar(select(Message.text_enc).where(
+            Message.conversation_id == conversation.id, Message.sender == "customer"
+        ).order_by(Message.seq.desc()).limit(1))
+        model_output = local.address(customer_text, previous or "", detected, rmap)
+    if model_output is None:
+        redacted, rmap = redact_text(customer_text, rmap)
+        context = f"State: {conversation.state}; language: {lang}"
+        model_output = await classify_intent(redacted, conversation_context=context)
+        # A model interpretation alone must never suppress contact or execute a proposal.
+        if model_output and (model_output.intent == "stop" or (model_output.intent == "confirm" and not local.positive(customer_text))):
+            model_output = ModelOutput(intent="unknown", language=detected)
+    if conversation.state == "awaiting_confirmation" and (
+            model_output is None or model_output.intent != "confirm"):
+        await _cancel_pending_proposal(db, conversation)
+        conversation.state = "collecting"
 
     # Persist model usage for ₹-per-rescue costing (tokens only, no text)
     if model_output is not None and getattr(model_output, "tokens_in", 0):
@@ -147,8 +149,6 @@ async def process_turn(
     await _add_message(db, conversation, "customer", customer_text)
 
     # 7. Route
-    import sys as _sys
-    print(f"DIAG _route: intent={model_output.intent if model_output else None} state={conversation.state}", file=_sys.stderr)
     replies = await _route(db, conversation, ndr, shipment, model_output, rmap, lang, tms_api_key)
 
     # 8. Persist replies
@@ -158,12 +158,6 @@ async def process_turn(
     conversation.updated_at = datetime.utcnow()
     await db.commit()
     return replies
-
-
-def _is_stop(text: str) -> bool:
-    t = text.strip().upper()
-    keywords = ["STOP", "OPT OUT", "OPT-OUT", "UNSUBSCRIBE", "STOPKARO", "ROKO"]
-    return any(k in t for k in keywords)
 
 
 async def _handle_stop(
@@ -299,37 +293,21 @@ async def _handle_reschedule(
     day_offset = model_output.day_offset
     slot = model_output.slot
 
-    # DIAG
-    import sys
-    _today = today_ist()
-    _target = resolve_offset(day_offset) if day_offset is not None else None
-    _reason = date_invalid_reason(day_offset)
-    print(f"DIAG _handle_reschedule REACHED", file=sys.stderr)
-    print(f"DIAG today_ist()={_today}  weekday={_today.weekday()}({_today.strftime('%A')})", file=sys.stderr)
-    print(f"DIAG day_offset={day_offset}  slot={slot}", file=sys.stderr)
-    print(f"DIAG resolve_offset={_target}", file=sys.stderr)
-    print(f"DIAG date_invalid_reason={_reason}", file=sys.stderr)
-
     # Fix C + E: distinguish Sunday, too-far, and missing slot with specific messages
     reason = date_invalid_reason(day_offset)
     if reason == "sunday":
-        print("DIAG early return: sunday", file=sys.stderr)
         return [T.get(T.CLARIFY_DATE_SUNDAY, lang)]
     if reason in ("too_far", "past"):
-        print("DIAG early return: too_far/past", file=sys.stderr)
         return [T.get(T.CLARIFY_DATE_TOO_FAR, lang)]
 
     if slot is None:
-        print("DIAG early return: slot is None", file=sys.stderr)
         return [T.get(T.CLARIFY_DATE, lang)]
 
     target_date = resolve_offset(day_offset)
     if target_date is None:
-        print("DIAG early return: resolve_offset returned None", file=sys.stderr)
         return [T.get(T.CLARIFY_DATE_SUNDAY, lang)]
 
     if not is_valid_date(target_date):
-        print(f"DIAG early return: is_valid_date({target_date}) is False", file=sys.stderr)
         return [T.get(T.CLARIFY_DATE, lang)]
 
     # Invalidate any prior proposal
@@ -345,7 +323,6 @@ async def _handle_reschedule(
         payload_json={"date": target_date.isoformat(), "slot": slot},
     )
     db.add(proposal)
-    print(f"DIAG proposal INSERT executed: id={proposal.id} date={target_date} slot={slot}", file=sys.stderr)
     conversation.state = "awaiting_confirmation"
     await db.flush()
     await record(db, tenant_id=conversation.tenant_id, event_type="PROPOSAL_CREATED",
@@ -359,7 +336,6 @@ async def _handle_reschedule(
         weekday=weekday_name(target_date),
         slot=slot,
     )
-    print(f"DIAG returning reply: {text!r}", file=sys.stderr)
     return [text]
 
 
@@ -370,13 +346,13 @@ async def _handle_address(
     tms_api_key: str,
 ) -> list[str]:
     # Resolve placeholders
-    line1 = resolve_placeholder(model_output.line1_ph or "", rmap) or model_output.line1_ph or ""
-    landmark = resolve_placeholder(model_output.landmark_ph or "", rmap) or model_output.landmark_ph or ""
+    line1 = resolve_placeholder(model_output.line1_ph or "", rmap) or ""
+    landmark = resolve_placeholder(model_output.landmark_ph or "", rmap) or ""
     city_raw = model_output.city_ph or (shipment.address_json.get("city") if shipment and shipment.address_json else "")
     pincode_ph = model_output.pincode_ph
     pincode = resolve_placeholder(pincode_ph or "", rmap) if pincode_ph else None
 
-    if not pincode or len(pincode) != 6 or not pincode.isdigit():
+    if not line1 or not landmark or not city_raw or not pincode or len(pincode) != 6 or not pincode.isdigit():
         return [T.get(T.CLARIFY_ADDRESS, lang)]
 
     # Serviceability check
